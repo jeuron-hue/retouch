@@ -4338,11 +4338,11 @@ test('video skin core: the mask and face size are steadied from frame to frame (
       vals: [v.steadyValue(null, 10, k30), v.steadyValue(10, 20, k30), v.steadyValue(undefined, 7, k30)],
       shares: v.maskShares(Float32Array.from([0.2, 0.5, 0.9, 0])), none: v.maskShares(new Float32Array(0)),
       model: retouch.core.SKIN_MODEL_LONG,
-      plans: [30, 60, 24, 25, 29.97, 7.5, 5, 120].map((f) => v.skinPlan(f)),
+      plans: [30, 60, 24, 25, 29.97, 7.5, 5, 120, 2].map((f) => v.skinPlan(f)),
     };
   });
   // The model looks about 7.5 times a second; each look is steadied as one frame was at 30 fps.
-  assert(JSON.stringify(r.plans.map((p) => p.every)) === '[4,8,3,3,4,1,1,16]', 'model every ' + r.plans.map((p) => p.every));
+  assert(JSON.stringify(r.plans.map((p) => p.every)) === '[4,8,3,3,4,1,1,16,1]', 'model every ' + r.plans.map((p) => p.every));
   near(r.plans[0].k, 0.35, 1e-9, 'share per look at 30 fps');
   near(r.plans[1].k, 0.35, 1e-9, 'share per look at 60 fps');
   near(r.plans[2].k, 1 - 0.65 ** (30 / 32), 1e-9, 'share per look at 24 fps');
