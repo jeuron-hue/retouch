@@ -2,7 +2,7 @@
 <!--
 retouch: personal photo editor, installed as a PWA. Everything runs on the phone.
 
-APP_VERSION 0.12.0 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
+APP_VERSION 0.12.1 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
 
 Build notes: vendored files and their pinned versions. Never upgrade one silently;
 change the version here in the same commit as the file.
@@ -165,7 +165,7 @@ body[data-tool="spot"] .strip [data-for="spot"],body[data-tool="trim"] .strip [d
 body[data-tool="sound"] .strip [data-for="sound"],body[data-tool="vexport"] .strip [data-for="vexport"],
 body[data-tool="vcheck"] .strip [data-for="vcheck"],body[data-tool="cut"] .strip [data-for="cut"],
 body[data-tool="vsize"] .strip [data-for="vsize"],body[data-tool="vpad"] .strip [data-for="vpad"],
-body[data-tool="vskin"] .strip [data-for="vskin"]{display:inline}
+body[data-tool="vskin"] .strip [data-for="vskin"],body[data-tool="fcheck"] .strip [data-for="fcheck"]{display:inline}
 
 /* Stage: the photo fills everything between the bars. */
 #stage{position:relative;flex:1 1 auto;min-height:0;overflow:hidden;touch-action:none;background:var(--stage)}
@@ -228,7 +228,7 @@ body[data-mode="video"] .tool[data-mode="photo"],body:not([data-mode="video"]) .
 .check-row{display:flex;gap:10px;align-items:baseline;padding:8px 12px;border-top:1px solid var(--line);background:var(--stage)}
 .check-row:first-child{border-top:0}
 .check-row .k{flex:1;min-width:0;font-size:13px;line-height:18px;color:var(--ink-2)}
-.check-row .v{flex:0 0 auto;max-width:48%;text-align:right;font-family:var(--font-mono);font-size:12px;line-height:17px;color:var(--muted)}
+.check-row .v{flex:0 0 auto;max-width:48%;overflow-wrap:anywhere;text-align:right;font-family:var(--font-mono);font-size:12px;line-height:17px;color:var(--muted)}
 .check-row .v b{font-weight:500;letter-spacing:.06em}
 .check-row .v.pass b{color:var(--pass)} .check-row .v.watch b{color:var(--watch)} .check-row .v.fail b{color:var(--fail)}
 .report{margin:0;padding:10px 12px;border:1px solid var(--line);border-radius:4px;background:var(--stage);color:var(--ink-2);font:12px/17px var(--font-mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
@@ -264,6 +264,8 @@ body[data-mode="video"] .tool[data-mode="photo"],body:not([data-mode="video"]) .
 .empty-actions .btn-primary{min-height:56px;font-size:15px;letter-spacing:.16em;display:flex;align-items:center;justify-content:center;gap:10px}
 .empty-actions .btn-primary svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .empty-actions .btn{min-height:48px}
+.empty-actions .row{display:flex;gap:12px}
+.empty-actions .row .btn{flex:1}
 body[data-empty] .topbar,body[data-empty] .toolbar{display:none}
 
 /* Tool bar: film edge on top, seven tools. */
@@ -372,6 +374,7 @@ fieldset:disabled{opacity:.4}
   <span class="edge status" id="vskin-out" data-for="vskin"></span>
   <span class="edge status" id="vexport-out" data-for="vexport"></span>
   <span class="edge status" id="vcheck-out" data-for="vcheck"></span>
+  <span class="edge status" id="fcheck-out" data-for="fcheck"></span>
 </div>
 
 <main id="stage">
@@ -412,7 +415,10 @@ fieldset:disabled{opacity:.4}
         <button class="btn btn-primary" id="btn-open-empty">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5.5" width="17" height="13" rx="1"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-5 4 4 2.5-2.5L20 17"/></svg>Open photo or video
         </button>
-        <button class="btn" id="btn-check-empty">Video check</button>
+        <div class="row">
+          <button class="btn" id="btn-check-empty">Video check</button>
+          <button class="btn" id="btn-fcheck-empty">File check</button>
+        </div>
         <button class="btn" id="btn-install" hidden>Install app</button>
       </div>
     </div>
@@ -910,6 +916,27 @@ fieldset:disabled{opacity:.4}
     </div>
     <pre class="report" id="vcheck-report"></pre>
   </div>
+
+  <div class="sheet-panel" data-tool="fcheck" data-no-hold hidden>
+    <div class="sheet-head">
+      <button class="icon-btn" data-cancel aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <span class="gap"></span>
+      <h2>File check</h2>
+      <span class="gap"></span>
+      <span class="gap"></span>
+    </div>
+    <p class="small" style="margin:0">Can retouch save over a photo instead of making a copy? Pick a photo, then tap Write back: retouch writes the photo's own bytes back over it, unchanged, and reads it again. Pick one that is backed up.</p>
+    <div class="checks" id="fcheck-list"></div>
+    <div class="tiles" style="gap:10px">
+      <button class="btn" id="fcheck-pick" style="flex:1;min-height:54px">Pick a photo</button>
+      <button class="btn btn-primary" id="fcheck-write" disabled style="flex:1;min-height:54px">Write back</button>
+    </div>
+    <div class="tiles" style="gap:10px">
+      <button class="btn" id="fcheck-save" hidden style="flex:1;min-height:54px">Save a copy</button>
+      <button class="btn btn-primary" id="fcheck-copy" disabled style="flex:1;min-height:54px">Copy report</button>
+    </div>
+    <pre class="report" id="fcheck-report" hidden></pre>
+  </div>
 </section>
 
 <nav class="toolbar" id="toolbar" aria-label="Tools">
@@ -970,7 +997,7 @@ fieldset:disabled{opacity:.4}
    a. Constants
    ============================================================ */
 
-const APP_VERSION = '0.12.0';
+const APP_VERSION = '0.12.1';
 
 // Working-size ceiling. A Pixel 9 Pro XL default photo is 4080 x 3072 (12.5 MP);
 // anything up to that is edited at full resolution. Bigger images (50 MP mode,
@@ -3159,6 +3186,41 @@ core.video.report = (results, env) => {
   lines.push('Open clip: ' + (env.clip || 'none'));
   if (env.small) lines.push('Small window: ' + env.small);
   if (env.screen) lines.push('Screen: ' + env.screen);
+  return lines.join('\n');
+};
+
+/* The file check (asked 02/12/26): could retouch save over the photo it opened,
+   instead of making a copy? Chrome's own file picker (File System Access) hands
+   back a handle that may allow writing to the file itself, which the plain picker
+   and the share sheet never do. The check writes the photo's own bytes back over
+   it, unchanged, and reads it again, so the photo is the same whatever the answer. */
+core.files = {};
+// The whole photo is held in memory for the check; a 50 MP Pixel JPEG is about 25 MB.
+core.files.CHECK_MAX = 64 * 1048576;
+core.files.CHECKS = [
+  { id: 'api', label: 'File access in Chrome' },
+  { id: 'pick', label: 'Photo picked' },
+  { id: 'perm', label: 'Write permission' },
+  { id: 'write', label: 'Write back' },
+  { id: 'read', label: 'Read back' },
+];
+
+// True when two byte arrays hold exactly the same bytes.
+core.files.sameBytes = (a, b) => {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
+
+// The plain text Gary copies back. steps: { id: { verdict, text } }, verdict being
+// pass, watch or fail. env: { version, when, browser, modified }.
+core.files.report = (steps, env) => {
+  const lines = ['retouch ' + env.version + ' file check, ' + env.when, 'Browser: ' + env.browser];
+  for (const c of core.files.CHECKS) {
+    const s = steps[c.id];
+    if (s) lines.push(s.verdict.toUpperCase() + ' ' + c.label + ': ' + s.text);
+  }
+  if (env.modified) lines.push('Modified: ' + env.modified);
   return lines.join('\n');
 };
 // CORE:END
@@ -7138,22 +7200,179 @@ tools.vcheck = {
     $('#vcheck-report').textContent = app.check.done ? this.report() : '';
     $('#vcheck-report').hidden = !app.check.done;
   },
-  async copy() {
-    const text = this.report();
-    $('#vcheck-report').textContent = text;
-    try {
-      await navigator.clipboard.writeText(text);
-      notify('Report copied. Paste it into the chat.', 'pass', { id: 'vcheck' });
-    } catch (err) {
-      const sel = window.getSelection(), range = document.createRange();
-      range.selectNodeContents($('#vcheck-report')); sel.removeAllRanges(); sel.addRange(range);
-      notify('Copying is blocked here. The report is selected below: press and hold it to copy.', 'watch', { id: 'vcheck' });
-    }
-  },
+  copy() { return copyReport(this.report(), $('#vcheck-report'), 'vcheck'); },
 };
+
+// Copy a check's report for pasting into the chat. Where the clipboard is blocked,
+// the report is selected on screen instead, to copy by hand.
+async function copyReport(text, el, id) {
+  el.textContent = text;
+  el.hidden = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    notify('Report copied. Paste it into the chat.', 'pass', { id });
+  } catch (err) {
+    const sel = window.getSelection(), range = document.createRange();
+    range.selectNodeContents(el); sel.removeAllRanges(); sel.addRange(range);
+    notify('Copying is blocked here. The report is selected below: press and hold it to copy.', 'watch', { id });
+  }
+}
 $('#vcheck-run').addEventListener('click', () => tools.vcheck.run());
 $('#vcheck-copy').addEventListener('click', () => tools.vcheck.copy());
 $('#btn-check-empty').addEventListener('click', () => openTool('vcheck'));
+
+/* ---------- Tool: file check ---------- */
+
+// Two taps, on purpose: Pick a photo, then Write back. Chrome lets a page ask for
+// write permission only straight after a tap, and the second tap is a last look
+// before retouch touches the file. The photo's bytes are read into memory before
+// anything is written, so if the write goes wrong Save a copy puts them back on
+// the phone as a download.
+tools.fcheck = {
+  always: true,
+  tall: true,
+  open() {
+    if (!app.fcheck) this.reset();
+    this.render();
+  },
+  reset() {
+    const ok = typeof window.showOpenFilePicker === 'function';
+    app.fcheck = { steps: {}, when: stamp(), browser: '', handle: null, held: null, after: null, done: false, intact: true };
+    this.set('api', ok ? 'pass' : 'fail', ok ? 'available' : 'not in this browser, so retouch cannot save over a file here');
+    $('#fcheck-pick').disabled = !ok;
+    $('#fcheck-write').disabled = true;
+    $('#fcheck-save').hidden = true;
+    $('#fcheck-copy').disabled = true;
+    $('#fcheck-out').textContent = ok ? 'pick a photo' : 'not available';
+    if (!ok) this.finish();
+  },
+  set(id, verdict, text) {
+    app.fcheck.steps[id] = { verdict, text };
+    this.render();
+  },
+  async pick() {
+    this.reset();
+    if (app.fcheck.done) return;
+    const c = app.fcheck;
+    let fh;
+    try {
+      [fh] = await window.showOpenFilePicker({ multiple: false, types: [{ description: 'Photos', accept: { 'image/*': ['.jpg', '.jpeg', '.png', '.webp', '.avif'] } }] });
+    } catch (err) {
+      if (err && err.name === 'AbortError') { this.set('pick', 'watch', 'nothing picked'); $('#fcheck-out').textContent = 'pick a photo'; return; }
+      this.set('pick', 'fail', shortError(err));
+      return this.finish();
+    }
+    try {
+      const f = await fh.getFile();
+      if (f.size > core.files.CHECK_MAX) {
+        this.set('pick', 'watch', f.name + ', ' + fmtBytes(f.size) + ': too large for this check, pick a smaller photo');
+        return;
+      }
+      c.held = { bytes: new Uint8Array(await f.arrayBuffer()), name: f.name, type: f.type, modified: f.lastModified };
+      c.handle = fh;
+      this.set('pick', 'pass', f.name + ', ' + fmtBytes(f.size) + (f.type ? ', ' + f.type : ''));
+    } catch (err) {
+      this.set('pick', 'fail', 'could not read it: ' + shortError(err));
+      return this.finish();
+    }
+    let perm;
+    try { perm = await fh.queryPermission({ mode: 'readwrite' }); } catch (err) { perm = 'could not ask: ' + shortError(err); }
+    if (perm === 'granted') this.set('perm', 'pass', 'granted with the pick');
+    else if (perm === 'prompt') this.set('perm', 'watch', 'not yet; Chrome asks on Write back');
+    else this.set('perm', 'fail', perm === 'denied' ? 'refused' : perm);
+    $('#fcheck-write').disabled = false;
+    $('#fcheck-out').textContent = 'tap Write back';
+  },
+  async write() {
+    const c = app.fcheck, fh = c.handle;
+    if (!fh || c.done) return;
+    $('#fcheck-write').disabled = true;
+    $('#fcheck-pick').disabled = true;
+    $('#fcheck-out').textContent = 'writing';
+    if (c.steps.perm.verdict !== 'pass') {
+      let perm;
+      try { perm = await fh.requestPermission({ mode: 'readwrite' }); } catch (err) { perm = 'could not ask: ' + shortError(err); }
+      if (perm === 'granted') this.set('perm', 'pass', 'granted when asked');
+      else this.set('perm', 'fail', perm === 'denied' ? 'refused when asked' : perm);
+    }
+    const bytes = c.held.bytes, t0 = performance.now();
+    let w = null;
+    try {
+      w = await fh.createWritable();
+      await w.write(bytes);
+      await w.close();
+      this.set('write', 'pass', 'works, ' + fmtBytes(bytes.length) + ' in ' + Math.round(performance.now() - t0) + ' ms');
+    } catch (err) {
+      if (w) { try { await w.abort(); } catch (e) { /* already closed */ } }
+      this.set('write', 'fail', shortError(err));
+    }
+    // Read it again whatever happened: after a failed write the photo should be untouched.
+    try {
+      const f = await fh.getFile();
+      const back = new Uint8Array(await f.arrayBuffer());
+      c.intact = core.files.sameBytes(bytes, back);
+      c.after = f.lastModified;
+      this.set('read', c.intact ? 'pass' : 'fail', c.intact ? 'the photo is byte for byte as it was'
+        : 'the photo has changed (' + fmtBytes(back.length) + ', was ' + fmtBytes(bytes.length) + '). Tap Save a copy');
+    } catch (err) {
+      c.intact = false;
+      this.set('read', 'fail', 'could not read it again: ' + shortError(err) + '. Tap Save a copy');
+    }
+    this.finish();
+  },
+  async finish() {
+    const c = app.fcheck;
+    c.done = true;
+    const s = c.steps;
+    $('#fcheck-out').textContent = !s.api || s.api.verdict !== 'pass' ? 'not available'
+      : !c.intact ? 'photo changed, save a copy'
+      : s.write && s.write.verdict === 'pass' ? 'saving over works'
+      : s.write ? 'saving over does not work here' : 'stopped';
+    $('#fcheck-save').hidden = c.intact || !c.held;
+    $('#fcheck-pick').disabled = !s.api || s.api.verdict !== 'pass';
+    c.browser = await checkBrowser();
+    $('#fcheck-copy').disabled = false;
+    this.render();
+  },
+  report() {
+    const c = app.fcheck;
+    const modified = c.held && c.after !== null ? 'before ' + stamp(new Date(c.held.modified)) + ', after ' + stamp(new Date(c.after)) : '';
+    return core.files.report(c.steps, { version: APP_VERSION, when: c.when, browser: c.browser, modified });
+  },
+  render() {
+    const list = $('#fcheck-list'), c = app.fcheck;
+    list.textContent = '';
+    for (const k of core.files.CHECKS) {
+      const r = c.steps[k.id];
+      const row = document.createElement('div'); row.className = 'check-row'; row.dataset.check = k.id;
+      const key = document.createElement('span'); key.className = 'k'; key.textContent = k.label;
+      const val = document.createElement('span'); val.className = 'v' + (r ? ' ' + r.verdict : '');
+      if (r) {
+        const b = document.createElement('b'); b.textContent = r.verdict.toUpperCase();
+        val.append(b, document.createTextNode(' ' + r.text));
+      } else val.textContent = 'waiting';
+      row.append(key, val);
+      list.append(row);
+    }
+    $('#fcheck-report').hidden = !c.done;
+    $('#fcheck-report').textContent = c.done ? this.report() : '';
+  },
+  copy() { return copyReport(this.report(), $('#fcheck-report'), 'fcheck'); },
+  save() {
+    const h = app.fcheck.held; if (!h) return;
+    const url = URL.createObjectURL(new Blob([h.bytes], { type: h.type || 'application/octet-stream' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = h.name;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    notify('Saved a copy of ' + h.name + ' as it was before the check, to Downloads.', 'pass', { id: 'fcheck' });
+  },
+};
+$('#fcheck-pick').addEventListener('click', () => tools.fcheck.pick());
+$('#fcheck-write').addEventListener('click', () => tools.fcheck.write());
+$('#fcheck-copy').addEventListener('click', () => tools.fcheck.copy());
+$('#fcheck-save').addEventListener('click', () => tools.fcheck.save());
+$('#btn-fcheck-empty').addEventListener('click', () => openTool('fcheck'));
 
 /* ---------- Service worker: offline, share target, update prompt ---------- */
 
