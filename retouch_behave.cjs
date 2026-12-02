@@ -3317,7 +3317,7 @@ test('video check: opens from the empty screen, runs every check, copies a plain
   });
   // The skin rows: the model and the filter (this browser has WebGL2 with float targets) both ran.
   const skinRows = rows.filter((r) => r[0].startsWith('skin'));
-  assert(skinRows.length === 3 && skinRows.every((r) => /pass/.test(r[1]) && /works, \d frames? at \d+ fps/.test(r[2])), 'skin rows ' + JSON.stringify(skinRows));
+  assert(skinRows.length === 4 && skinRows.every((r) => /pass/.test(r[1]) && /works, \d frames? at \d+ fps/.test(r[2])), 'skin rows ' + JSON.stringify(skinRows));
   for (const [id, cls, text] of rows.filter((r) => !r[0].startsWith('skin'))) {
     if (direct[id]) assert(/pass|watch/.test(cls) && /works|supported|says yes/.test(text), id + ' says yes here, row: ' + text);
     else assert(/fail/.test(cls) && /not supported/.test(text), id + ' says no here, row: ' + text);
@@ -3329,7 +3329,7 @@ test('video check: opens from the empty screen, runs every check, copies a plain
   const shown = await page.textContent('#vcheck-report');
   assert(clip === shown && /^retouch \d+\.\d+\.\d+ video check, \d\d\/\d\d\/\d\d/.test(clip), 'copied report: ' + clip.slice(0, 80));
   for (const l of ['H.264 encode 1080p 30 fps', 'H.264 encode 1080p 60 fps', 'H.264 encode 4K 30 fps', 'H.264 encode 4K 60 fps', 'AAC encode 48 kHz stereo', 'HDR screen:', 'Open clip: none',
-    'Skin model, one frame', 'Skin filter on the graphics chip 1080 × 1920', 'Skin filter on the graphics chip 2160 × 3840']) assert(clip.includes(l), 'report lacks ' + l);
+    'Skin model on the CPU, one frame', 'Skin model on the graphics chip, one frame', 'Skin filter on the graphics chip 1080 × 1920', 'Skin filter on the graphics chip 2160 × 3840']) assert(clip.includes(l), 'report lacks ' + l);
   assert(/\nScreen: window 412 × 915, visible 412 × 915, layout 915, 100dvh 915, bottom inset 0, page 915$/.test(clip), 'screen line: ' + clip.split('\n').pop());
   assert(!clip.includes('—'), 'no em dashes');
   const strip = await page.textContent('#vcheck-out');
@@ -4338,8 +4338,15 @@ test('video skin core: the mask and face size are steadied from frame to frame (
       vals: [v.steadyValue(null, 10, k30), v.steadyValue(10, 20, k30), v.steadyValue(undefined, 7, k30)],
       shares: v.maskShares(Float32Array.from([0.2, 0.5, 0.9, 0])), none: v.maskShares(new Float32Array(0)),
       model: retouch.core.SKIN_MODEL_LONG,
+      plans: [30, 60, 24, 25, 29.97, 7.5, 5, 120].map((f) => v.skinPlan(f)),
     };
   });
+  // The model looks about 7.5 times a second; each look is steadied as one frame was at 30 fps.
+  assert(JSON.stringify(r.plans.map((p) => p.every)) === '[4,8,3,3,4,1,1,16]', 'model every ' + r.plans.map((p) => p.every));
+  near(r.plans[0].k, 0.35, 1e-9, 'share per look at 30 fps');
+  near(r.plans[1].k, 0.35, 1e-9, 'share per look at 60 fps');
+  near(r.plans[2].k, 1 - 0.65 ** (30 / 32), 1e-9, 'share per look at 24 fps');
+  near(r.plans[6].k, 1 - 0.65 ** (30 / 20), 1e-9, 'share per look at 5 fps');
   near(r.k30, 0.35, 1e-9, 'share per frame at 30 fps');
   near(r.two60, r.k30, 1e-9, 'two frames at 60 fps settle as far as one at 30');
   assert(r.k60 < r.k30 && r.k24 > r.k30, 'faster clips take less per frame ' + [r.k24, r.k30, r.k60]);
@@ -4402,26 +4409,34 @@ test('video skin: the graphics chip filter matches the photo filter in JavaScrip
   await ctx.close();
 });
 
-test('video skin: frame by frame, the model sees a 256 px frame and the mask settles; a new run starts afresh', async () => {
+test('video skin: frame by frame, the model sees a 256 px frame every 4th frame at 30 fps and the mask settles; a new run starts afresh', async () => {
   const { ctx, page } = await newApp({ init: SKIN_FRAME });
   const r = await page.evaluate(async () => {
     const { skinRun, skinFrame } = retouch, W = 320, H = 240;
     const { c, prob } = window.__skinFrame(W, H);
     const seen = [];
     let t = 0;
-    // The stand-in model: the oval, at 0.9 and 0.5 on alternate frames.
+    // The stand-in model: the oval, at 0.9 and 0.5 on alternate looks.
     retouch.segmenter.skinOverride = (cv) => { seen.push([cv.width, cv.height]); const k = t++ % 2 ? 0.5 : 0.9; return { ...prob, data: prob.data.map((v) => (v > 0.5 ? k : v)), face: 0.2 }; };
-    const run = skinRun(30), vals = [], found = [];
-    for (let i = 0; i < 20; i++) {
+    const run = skinRun(30), vals = [], found = [], looks = [], outs = [];
+    for (let i = 0; i < 80; i++) {
+      const before = t;
       const f = await skinFrame(run, c, W, H, { strength: 60, texture: 35 });
+      if (t !== before) looks.push(i);
       vals.push(Math.max(...run.prob)); found.push(f.found);
+      if (i < 4) outs.push(window.__read(f.canvas, W, H).join());
     }
     const fresh = skinRun(30);
     t = 1;
     await skinFrame(fresh, c, W, H, { strength: 60, texture: 35 });
-    return { seen: seen[0], vals, last: vals.slice(-6), fresh: Math.max(...fresh.prob), face: [run.face, fresh.face] };
+    return { seen: seen[0], looks, vals, last: vals.slice(-24), fresh: Math.max(...fresh.prob), face: [run.face, fresh.face],
+      same: outs.every((o) => o === outs[0]), found: found.slice(0, 4), every: [run.every, skinRun(60).every] };
   });
   assert(JSON.stringify(r.seen) === '[256,192]', 'the model sees ' + r.seen);
+  assert(r.every[0] === 4 && r.every[1] === 8, 'model every ' + r.every);
+  assert(r.looks.length === 20 && r.looks.every((f, i) => f === 4 * i), 'the model looks at frames ' + r.looks);
+  assert(r.vals.every((v, i) => v === r.vals[i - (i % 4)]), 'frames between looks keep the mask');
+  assert(r.same && r.found.every((f) => f === r.found[0] && f > 0), 'frames between looks are smoothed the same ' + r.found);
   const sw = Math.max(...r.last) - Math.min(...r.last);
   assert(sw < 0.1 && r.last.every((v) => v > 0.6 && v < 0.8), 'the flicker of 0.4 is steadied to ' + sw.toFixed(3) + ': ' + r.last.map((v) => v.toFixed(3)));
   near(r.vals[0], 0.9, 1e-6, 'the first frame is taken as it is');
@@ -4502,6 +4517,37 @@ test('video skin: the sheet smooths the paused frame; strength, hold, play; appl
   assert(await page.evaluate(() => retouch.app.video.history.current.skin === null), 'undo to the original');
   await page.click('#btn-redo');
   assert(await page.evaluate(() => retouch.app.video.history.current.skin.strength === 80), 'redo');
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
+test('video skin: the model runs on the graphics chip for video, agrees with the CPU, and falls back to the CPU', async () => {
+  const { ctx, page } = await newApp({ init: SKIN_FRAME });
+  const r = await page.evaluate(async () => {
+    const { segmenter, core } = retouch;
+    const { c } = window.__skinFrame(256, 192);
+    const cpu = await segmenter.classes(c), gpu = await segmenter.videoClasses(c);
+    // What the export uses: the skin probability. Float rounding on the graphics chip
+    // moves single pixels near class borders; the mask as a whole must agree.
+    const a = core.skinProb(cpu.conf[2], cpu.conf[3]), b = core.skinProb(gpu.conf[2], gpu.conf[3]);
+    let max = 0, sum = 0;
+    for (let i = 0; i < a.length; i++) { const d = Math.abs(a[i] - b[i]); max = Math.max(max, d); sum += d; }
+    const mean = sum / a.length;
+    const usedGPU = !segmenter.gpuFailed && !!segmenter.gpuPromise;
+    const photo = segmenter.promise !== segmenter.gpuPromise;
+    // The graphics chip refuses: video carries on with the CPU and says why, for good.
+    segmenter.gpuPromise = null; segmenter.gpuOff = true;
+    const fb = await segmenter.skin(c, true);
+    const failed = segmenter.gpuFailed;
+    segmenter.gpuOff = false;
+    const again = await segmenter.videoClasses(c);
+    return { size: [gpu.w, gpu.h], max, mean, usedGPU, photo, fb: [fb.w, fb.h, fb.data.length], failed, stays: segmenter.gpuFailed === failed && segmenter.gpuPromise === null, again: again.conf.length };
+  });
+  assert(r.usedGPU && r.photo, 'video used the graphics chip, photos their own CPU model');
+  assert(JSON.stringify(r.size) === '[256,192]', 'masks at the frame size ' + r.size);
+  console.log('    skin probability, graphics chip against CPU: max ' + r.max.toFixed(4) + ', mean ' + r.mean.toFixed(5));
+  assert(r.mean < 0.002 && r.max < 0.05, 'graphics chip and CPU agree: max ' + r.max.toFixed(4) + ', mean ' + r.mean.toFixed(5));
+  assert(JSON.stringify(r.fb) === '[256,192,49152]' && r.failed === 'switched off' && r.stays && r.again === 6, 'falls back to the CPU ' + JSON.stringify(r));
   assert(page.errors.length === 0, page.errors.join('; '));
   await ctx.close();
 });
