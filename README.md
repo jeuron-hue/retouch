@@ -47,7 +47,7 @@ Open it at jeuron-hue.github.io/retouch, then use Chrome's menu, "Add to home sc
 - Size, Canvas and Skin always re-encode the picture to H.264, with the same warnings. The sound is still copied when it can be.
 - Why the start snaps: a video stores a whole picture only now and then (a keyframe, about once a second on a Pixel), and the frames in between only as changes from it. A copied clip has to begin on a keyframe, so the start moves back to the keyframe at or before the point you pick, and the Trim sheet says when it has. The end can be any frame.
 - Video check: a button on the start screen (and Check in the video tools) lists what this phone's Chrome can encode and decode (H.264 at 1080p and 4K, 30 and 60 fps, HEVC, AAC, Opus), with a short trial run of each encoder, times the skin model on the CPU and on the graphics chip and the skin filter at 1080p and 4K, and copies a plain report.
-- File check: a button on the start screen that finds out whether this phone lets retouch save over a photo instead of making a copy. You pick a photo and tap Write back; retouch writes the photo's own bytes back over it, unchanged, reads it again, and copies a plain report. The photo is the same afterwards.
+- File check: a button on the start screen that finds out whether this phone lets retouch save over a photo instead of making a copy. You pick a photo and tap Write back; retouch writes the photo's own bytes back over it, unchanged, reads it again, and copies a plain report. The photo is the same afterwards. Write stripped instead saves the photo over itself the way an export would (encoded again, details removed), so you can see what Google Photos makes of it; Put back restores the original.
 
 ## Known limitations
 

@@ -2,7 +2,7 @@
 <!--
 retouch: personal photo editor, installed as a PWA. Everything runs on the phone.
 
-APP_VERSION 0.12.1 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
+APP_VERSION 0.12.2 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
 
 Build notes: vendored files and their pinned versions. Never upgrade one silently;
 change the version here in the same commit as the file.
@@ -926,10 +926,15 @@ fieldset:disabled{opacity:.4}
       <span class="gap"></span>
     </div>
     <p class="small" style="margin:0">Can retouch save over a photo instead of making a copy? Pick a photo, then tap Write back: retouch writes the photo's own bytes back over it, unchanged, and reads it again. Pick one that is backed up.</p>
+    <p class="small" style="margin:0">Write stripped saves it over itself the way a retouch export would: encoded again, with its date, place, camera details and Ultra HDR removed. Use a throwaway photo, look at it in Google Photos, then tap Put back to restore it.</p>
     <div class="checks" id="fcheck-list"></div>
     <div class="tiles" style="gap:10px">
       <button class="btn" id="fcheck-pick" style="flex:1;min-height:54px">Pick a photo</button>
       <button class="btn btn-primary" id="fcheck-write" disabled style="flex:1;min-height:54px">Write back</button>
+    </div>
+    <div class="tiles" style="gap:10px">
+      <button class="btn" id="fcheck-strip" disabled style="flex:1;min-height:54px">Write stripped</button>
+      <button class="btn btn-primary" id="fcheck-back" hidden style="flex:1;min-height:54px">Put back</button>
     </div>
     <div class="tiles" style="gap:10px">
       <button class="btn" id="fcheck-save" hidden style="flex:1;min-height:54px">Save a copy</button>
@@ -997,7 +1002,7 @@ fieldset:disabled{opacity:.4}
    a. Constants
    ============================================================ */
 
-const APP_VERSION = '0.12.1';
+const APP_VERSION = '0.12.2';
 
 // Working-size ceiling. A Pixel 9 Pro XL default photo is 4080 x 3072 (12.5 MP);
 // anything up to that is edited at full resolution. Bigger images (50 MP mode,
@@ -3193,7 +3198,11 @@ core.video.report = (results, env) => {
    instead of making a copy? Chrome's own file picker (File System Access) hands
    back a handle that may allow writing to the file itself, which the plain picker
    and the share sheet never do. The check writes the photo's own bytes back over
-   it, unchanged, and reads it again, so the photo is the same whatever the answer. */
+   it, unchanged, and reads it again, so the photo is the same whatever the answer.
+   Write stripped (asked 03/12/26) is the other half: it saves the photo over itself
+   the way a retouch export would (decoded, encoded again, metadata stripped), so
+   Gary can see what Google Photos makes of a saved-over photo; Put back writes the
+   original bytes back. Rows marked optional show only once they have a result. */
 core.files = {};
 // The whole photo is held in memory for the check; a 50 MP Pixel JPEG is about 25 MB.
 core.files.CHECK_MAX = 64 * 1048576;
@@ -3201,8 +3210,10 @@ core.files.CHECKS = [
   { id: 'api', label: 'File access in Chrome' },
   { id: 'pick', label: 'Photo picked' },
   { id: 'perm', label: 'Write permission' },
+  { id: 'strip', label: 'Stripped save', optional: true },
   { id: 'write', label: 'Write back' },
   { id: 'read', label: 'Read back' },
+  { id: 'back', label: 'Put back', optional: true },
 ];
 
 // True when two byte arrays hold exactly the same bytes.
@@ -7237,10 +7248,12 @@ tools.fcheck = {
   },
   reset() {
     const ok = typeof window.showOpenFilePicker === 'function';
-    app.fcheck = { steps: {}, when: stamp(), browser: '', handle: null, held: null, after: null, done: false, intact: true };
+    app.fcheck = { steps: {}, when: stamp(), browser: '', handle: null, held: null, after: null, done: false, intact: true, mode: 'same' };
     this.set('api', ok ? 'pass' : 'fail', ok ? 'available' : 'not in this browser, so retouch cannot save over a file here');
     $('#fcheck-pick').disabled = !ok;
     $('#fcheck-write').disabled = true;
+    $('#fcheck-strip').disabled = true;
+    $('#fcheck-back').hidden = true;
     $('#fcheck-save').hidden = true;
     $('#fcheck-copy').disabled = true;
     $('#fcheck-out').textContent = ok ? 'pick a photo' : 'not available';
@@ -7281,12 +7294,32 @@ tools.fcheck = {
     else if (perm === 'prompt') this.set('perm', 'watch', 'not yet; Chrome asks on Write back');
     else this.set('perm', 'fail', perm === 'denied' ? 'refused' : perm);
     $('#fcheck-write').disabled = false;
+    $('#fcheck-strip').disabled = false;
     $('#fcheck-out').textContent = 'tap Write back';
   },
-  async write() {
+  // The bytes a retouch export of this photo would hold: decoded with its EXIF turn
+  // applied, encoded again in its own format (JPEG and WebP at the export sheet's
+  // default quality), metadata stripped and checked, by the export's own code.
+  async stripped() {
+    const h = app.fcheck.held;
+    const format = /png/.test(h.type) ? 'png' : /webp/.test(h.type) ? 'webp' : 'jpeg';
+    const quality = tools.export.s.quality;
+    const bmp = await createImageBitmap(new Blob([h.bytes], { type: h.type }), { imageOrientation: 'from-image' });
+    try {
+      const r = await encodeImage(bmp, format, quality / 100, 'check');
+      const gone = [...new Set(core.meta.find(h.bytes))];
+      this.set('strip', 'pass', 'as a retouch export: ' + FORMATS[format].label + (format === 'png' ? '' : ' at ' + quality) + ', '
+        + bmp.width + ' × ' + bmp.height + ', ' + fmtBytes(h.bytes.length) + ' became ' + fmtBytes(r.bytes.length)
+        + ', removed: ' + (gone.length ? gone.join(', ') : 'nothing found'));
+      return r.bytes;
+    } finally { bmp.close(); }
+  },
+  async write(mode = 'same') {
     const c = app.fcheck, fh = c.handle;
     if (!fh || c.done) return;
+    c.mode = mode;
     $('#fcheck-write').disabled = true;
+    $('#fcheck-strip').disabled = true;
     $('#fcheck-pick').disabled = true;
     $('#fcheck-out').textContent = 'writing';
     if (c.steps.perm.verdict !== 'pass') {
@@ -7295,7 +7328,14 @@ tools.fcheck = {
       if (perm === 'granted') this.set('perm', 'pass', 'granted when asked');
       else this.set('perm', 'fail', perm === 'denied' ? 'refused when asked' : perm);
     }
-    const bytes = c.held.bytes, t0 = performance.now();
+    let bytes = c.held.bytes;
+    if (mode === 'strip') {
+      try { bytes = await this.stripped(); } catch (err) {
+        this.set('strip', 'fail', 'could not make it: ' + shortError(err) + '. Nothing was written');
+        return this.finish();
+      }
+    }
+    const t0 = performance.now();
     let w = null;
     try {
       w = await fh.createWritable();
@@ -7310,25 +7350,61 @@ tools.fcheck = {
     try {
       const f = await fh.getFile();
       const back = new Uint8Array(await f.arrayBuffer());
-      c.intact = core.files.sameBytes(bytes, back);
+      c.intact = core.files.sameBytes(c.held.bytes, back);
       c.after = f.lastModified;
-      this.set('read', c.intact ? 'pass' : 'fail', c.intact ? 'the photo is byte for byte as it was'
-        : 'the photo has changed (' + fmtBytes(back.length) + ', was ' + fmtBytes(bytes.length) + '). Tap Save a copy');
+      if (mode === 'same') {
+        this.set('read', c.intact ? 'pass' : 'fail', c.intact ? 'the photo is byte for byte as it was'
+          : 'the photo has changed (' + fmtBytes(back.length) + ', was ' + fmtBytes(bytes.length) + '). Tap Save a copy');
+      } else if (core.files.sameBytes(bytes, back)) {
+        this.set('read', 'pass', 'the file holds the stripped save, byte for byte. Look at it in Google Photos, then tap Put back');
+      } else {
+        this.set('read', c.intact ? 'watch' : 'fail', c.intact ? 'the photo is as it was, the stripped save did not go in'
+          : 'the file holds something else (' + fmtBytes(back.length) + '). Tap Put back');
+      }
     } catch (err) {
       c.intact = false;
-      this.set('read', 'fail', 'could not read it again: ' + shortError(err) + '. Tap Save a copy');
+      this.set('read', 'fail', 'could not read it again: ' + shortError(err) + (mode === 'same' ? '. Tap Save a copy' : '. Tap Put back'));
     }
+    this.finish();
+  },
+  // Writes the photo's own bytes, held since the pick, back over the file, and checks them.
+  async putBack() {
+    const c = app.fcheck, fh = c.handle;
+    if (!fh || !c.held) return;
+    $('#fcheck-back').disabled = true;
+    $('#fcheck-copy').disabled = true;
+    $('#fcheck-out').textContent = 'putting back';
+    let w = null;
+    try {
+      w = await fh.createWritable();
+      await w.write(c.held.bytes);
+      await w.close();
+    } catch (err) {
+      if (w) { try { await w.abort(); } catch (e) { /* already closed */ } }
+    }
+    try {
+      const f = await fh.getFile();
+      c.intact = core.files.sameBytes(c.held.bytes, new Uint8Array(await f.arrayBuffer()));
+      c.after = f.lastModified;
+    } catch (err) { c.intact = false; }
+    this.set('back', c.intact ? 'pass' : 'fail', c.intact ? 'the original is back, byte for byte' : 'it did not go back. Tap Save a copy');
+    $('#fcheck-back').disabled = false;
     this.finish();
   },
   async finish() {
     const c = app.fcheck;
     c.done = true;
     const s = c.steps;
+    const strip = c.mode === 'strip';
     $('#fcheck-out').textContent = !s.api || s.api.verdict !== 'pass' ? 'not available'
+      : strip && s.back ? (c.intact ? 'original put back' : 'not put back, save a copy')
+      : strip && !c.intact && s.read && s.read.verdict === 'pass' ? 'stripped save written, look, then Put back'
+      : strip && s.strip && s.strip.verdict === 'fail' ? 'stripped save failed, photo untouched'
       : !c.intact ? 'photo changed, save a copy'
       : s.write && s.write.verdict === 'pass' ? 'saving over works'
       : s.write ? 'saving over does not work here' : 'stopped';
     $('#fcheck-save').hidden = c.intact || !c.held;
+    $('#fcheck-back').hidden = !strip || c.intact || !c.held;
     $('#fcheck-pick').disabled = !s.api || s.api.verdict !== 'pass';
     c.browser = await checkBrowser();
     $('#fcheck-copy').disabled = false;
@@ -7344,6 +7420,7 @@ tools.fcheck = {
     list.textContent = '';
     for (const k of core.files.CHECKS) {
       const r = c.steps[k.id];
+      if (k.optional && !r) continue;
       const row = document.createElement('div'); row.className = 'check-row'; row.dataset.check = k.id;
       const key = document.createElement('span'); key.className = 'k'; key.textContent = k.label;
       const val = document.createElement('span'); val.className = 'v' + (r ? ' ' + r.verdict : '');
@@ -7370,6 +7447,8 @@ tools.fcheck = {
 };
 $('#fcheck-pick').addEventListener('click', () => tools.fcheck.pick());
 $('#fcheck-write').addEventListener('click', () => tools.fcheck.write());
+$('#fcheck-strip').addEventListener('click', () => tools.fcheck.write('strip'));
+$('#fcheck-back').addEventListener('click', () => tools.fcheck.putBack());
 $('#fcheck-copy').addEventListener('click', () => tools.fcheck.copy());
 $('#fcheck-save').addEventListener('click', () => tools.fcheck.save());
 $('#btn-fcheck-empty').addEventListener('click', () => openTool('fcheck'));
