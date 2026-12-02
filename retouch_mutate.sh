@@ -51,6 +51,10 @@ steady: no catch-up on large changes ||| out[i] = prev[i] + Math.max(k, Math.abs
 steady: share ignores the frame rate ||| 1 - Math.pow(1 - core.SKIN_STEADY, 30 / Math.max(1, fps)); ||| core.SKIN_STEADY;
 steady: a new mask is blended with nothing ||| if (!prev || prev.length !== cur.length) return Float32Array.from(cur); ||| if (!prev) return Float32Array.from(cur);
 steady: face size jumps ||| (prev === null || prev === undefined ? cur : prev + k * (cur - prev)) ||| (prev === null || prev === undefined ? cur : cur)
+plan: the model looks at every frame ||| const every = Math.max(1, Math.round(fps / core.SKIN_MODEL_RATE)); ||| const every = 1;
+plan: model rate off ||| core.SKIN_MODEL_RATE = 7.5; ||| core.SKIN_MODEL_RATE = 10;
+plan: never below one ||| const every = Math.max(1, Math.round(fps / core.SKIN_MODEL_RATE)); ||| const every = Math.round(fps / core.SKIN_MODEL_RATE);
+plan: share per frame, not per look ||| return { every, k: core.video.steadyShare(4 * fps / every) }; ||| return { every, k: core.video.steadyShare(fps) };
 steady: found share counts haze ||| for (const v of p) { sum += v; if (v >= core.BG_FOUND) hit++; } ||| for (const v of p) { sum += v; if (v > 0) hit++; }
 meta: keeps comments ||| if (m === 0xFE) return false; ||| if (m === 0xFE) return true;
 meta: keeps every APP2 ||| if (m === 0xE2) return core.meta.ascii(seg, 4, 12) === 'ICC_PROFILE\0'; ||| if (m === 0xE2) return true;

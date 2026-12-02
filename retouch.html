@@ -2,7 +2,7 @@
 <!--
 retouch: personal photo editor, installed as a PWA. Everything runs on the phone.
 
-APP_VERSION 0.11.1 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
+APP_VERSION 0.11.2 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
 
 Build notes: vendored files and their pinned versions. Never upgrade one silently;
 change the version here in the same commit as the file.
@@ -968,7 +968,7 @@ fieldset:disabled{opacity:.4}
    a. Constants
    ============================================================ */
 
-const APP_VERSION = '0.11.1';
+const APP_VERSION = '0.11.2';
 
 // Working-size ceiling. A Pixel 9 Pro XL default photo is 4080 x 3072 (12.5 MP);
 // anything up to that is edited at full resolution. Bigger images (50 MP mode,
@@ -3068,10 +3068,21 @@ core.video.findMeta = (top, moov) => {
 
 core.SKIN_STEADY = 0.35;        // share of a small frame-to-frame change taken in each frame, at 30 fps
 core.SKIN_MODEL_LONG = 256;     // video frames go to the skin model at this long edge (its own input size)
+core.SKIN_MODEL_RATE = 7.5;     // the skin model looks at about this many frames a second of video (v0.11.2)
 
 // The share for one frame at fps frames a second, so a clip at 60 fps settles as fast
 // (in seconds) as one at 30.
 core.video.steadyShare = (fps) => 1 - Math.pow(1 - core.SKIN_STEADY, 30 / Math.max(1, fps));
+
+// How often the model looks, for a clip at fps (v0.11.2). The model is the slow part
+// (2 fps on the Pixel, 02/12/26), so it looks at one frame in every, about
+// SKIN_MODEL_RATE times a second, and the frames between reuse its steadied mask: the
+// filter still fits that mask to each frame's own edges. k is the steadying share for
+// each look, set so a look settles as far as one frame did at 30 fps (0.35 at 30 or 60 fps).
+core.video.skinPlan = (fps) => {
+  const every = Math.max(1, Math.round(fps / core.SKIN_MODEL_RATE));
+  return { every, k: core.video.steadyShare(4 * fps / every) };
+};
 
 // The steadied mask: prev moved towards cur by k, or by the size of the change when that
 // is larger. A new mask (prev missing or another size) is taken as it is.
@@ -3116,7 +3127,8 @@ core.video.CHECKS = [
   { id: 'hevc-dec', kind: 'video-decode', label: 'HEVC decode 4K 60 fps', config: { codec: 'hvc1.1.6.L153.B0', codedWidth: 3840, codedHeight: 2160 } },
   { id: 'hevc10-dec', kind: 'video-decode', label: 'HEVC 10-bit decode 4K 60 fps', config: { codec: 'hvc1.2.4.L153.B0', codedWidth: 3840, codedHeight: 2160 } },
   { id: 'aac-dec', kind: 'audio-decode', label: 'AAC decode 48 kHz stereo', config: { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2 } },
-  { id: 'skin-model', kind: 'skin-model', label: 'Skin model, one frame', config: { frames: 5 } },
+  { id: 'skin-model', kind: 'skin-model', label: 'Skin model on the CPU, one frame', config: { frames: 5 } },
+  { id: 'skin-model-gpu', kind: 'skin-model', label: 'Skin model on the graphics chip, one frame', config: { frames: 5, gpu: true } },
   { id: 'skin-1080', kind: 'skin-filter', label: 'Skin filter on the graphics chip 1080 × 1920', config: { width: 1080, height: 1920, frames: 5 } },
   { id: 'skin-2160', kind: 'skin-filter', label: 'Skin filter on the graphics chip 2160 × 3840', config: { width: 2160, height: 3840, frames: 3 } },
 ];
@@ -4261,21 +4273,45 @@ const segmenter = {
   objectPromise: null,
   load() {
     if (!this.promise) {
-      this.promise = (async () => {
-        const mp = await import('./vendor/mediapipe/vision_bundle.js');
-        return mp.ImageSegmenter.createFromOptions(
-          { wasmLoaderPath: BG_VENDOR.loader, wasmBinaryPath: BG_VENDOR.wasm },
-          { baseOptions: { modelAssetPath: BG_VENDOR.model, delegate: 'CPU' }, runningMode: 'IMAGE',
-            outputConfidenceMasks: true, outputCategoryMask: false });
-      })();
+      this.promise = this.make('CPU');
       this.promise.catch(() => { this.promise = null; });      // a failed load can be tried again
     }
     return this.promise;
   },
+  async make(delegate) {
+    const mp = await import('./vendor/mediapipe/vision_bundle.js');
+    return mp.ImageSegmenter.createFromOptions(
+      { wasmLoaderPath: BG_VENDOR.loader, wasmBinaryPath: BG_VENDOR.wasm },
+      { baseOptions: { modelAssetPath: BG_VENDOR.model, delegate }, runningMode: 'IMAGE',
+        outputConfidenceMasks: true, outputCategoryMask: false });
+  },
+  // The same model on the graphics chip, for video (v0.11.2): the CPU took 0.5 s a frame
+  // on the Pixel. Photos stay on the CPU, whose results the photo tests are held to.
+  // If the graphics chip will not load or run it, video falls back to the CPU for good
+  // (gpuFailed says why). gpuOff is a test seam.
+  gpuPromise: null,
+  gpuFailed: null,
+  gpuOff: false,
+  loadGPU() {
+    if (this.gpuOff) return Promise.reject(new Error('switched off'));
+    if (!this.gpuPromise) this.gpuPromise = this.make('GPU');
+    return this.gpuPromise;
+  },
+  // The six class confidences for a video frame: on the graphics chip when it works.
+  async videoClasses(canvas) {
+    if (!this.gpuFailed) {
+      try { return await this.classes(canvas, await this.loadGPU()); } catch (err) {
+        this.gpuFailed = shortError(err);
+        if (this.gpuPromise) this.gpuPromise.then((g) => g.close(), () => {});
+        this.gpuPromise = null;
+      }
+    }
+    return this.classes(canvas);
+  },
   // The model's six class confidences for a canvas, at the canvas's own size:
   // background, hair, body skin, face skin, clothes, others.
-  async classes(canvas) {
-    const seg = await this.load();
+  async classes(canvas, seg) {
+    if (!seg) seg = await this.load();
     const r = seg.segment(canvas);
     try {
       const m = r.confidenceMasks;
@@ -4316,9 +4352,9 @@ const segmenter = {
     return { w: c.w, h: c.h, data: core.bgPerson(c.conf[0]), head: core.headShare(c.conf) };
   },
   // Skin probability, and the share of the picture that is face skin: { w, h, data, face }.
-  async skin(canvas) {
+  async skin(canvas, video = false) {
     if (this.skinOverride) return this.skinOverride(canvas);
-    const c = await this.classes(canvas);
+    const c = await (video ? this.videoClasses(canvas) : this.classes(canvas));
     let face = 0;
     for (const v of c.conf[3]) face += v;
     return { w: c.w, h: c.h, data: core.skinProb(c.conf[2], c.conf[3]), face: face / (c.w * c.h) };
@@ -6196,29 +6232,35 @@ const skinEngine = (W, H) => (skinGPU.can(W, H) ? skinGPU : skinCPU);
    { strength, texture } in per cent. Returns { canvas, found }: found is the share of
    the frame that is skin. */
 function skinRun(fps) {
-  return { k: core.video.steadyShare(fps), prob: null, face: null, small: null };
+  return { ...core.video.skinPlan(fps), n: 0, prob: null, face: null, found: 0, small: null };
 }
 // The skin model on a W x H frame, drawn into small at the model's own size.
-function skinModel(src, W, H, small) {
+// video: true for an export, which uses the model on the graphics chip when it can.
+function skinModel(src, W, H, small, video = false) {
   const k = Math.min(1, core.SKIN_MODEL_LONG / Math.max(W, H));
   const w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
   if (small.width !== w || small.height !== h) { small.width = w; small.height = h; }
   const x = small.getContext('2d', { willReadFrequently: true });
   x.imageSmoothingQuality = 'high';
   x.drawImage(src, 0, 0, w, h);
-  return segmenter.skin(small);
+  return segmenter.skin(small, video);
 }
+// The model looks at the first frame of a run and then one in every run.every; the
+// frames between are smoothed with the mask and face size it left.
 async function skinFrame(run, src, W, H, s) {
   if (!run.small) run.small = core.makeCanvas(1, 1);
-  const m = await skinModel(src, W, H, run.small);
-  if (run.prob && (run.mw !== m.w || run.mh !== m.h)) run.prob = null;
-  run.prob = core.video.steadyMask(run.prob, m.data, run.k);
-  run.mw = m.w; run.mh = m.h;
-  const sh = core.video.maskShares(run.prob);
-  run.face = core.video.steadyValue(run.face, core.skinFaceSize(m.face, sh.coverage, W, H), run.k);
+  if (run.n++ % run.every === 0 || !run.prob) {
+    const m = await skinModel(src, W, H, run.small, true);
+    if (run.prob && (run.mw !== m.w || run.mh !== m.h)) run.prob = null;
+    run.prob = core.video.steadyMask(run.prob, m.data, run.k);
+    run.mw = m.w; run.mh = m.h;
+    const sh = core.video.maskShares(run.prob);
+    run.face = core.video.steadyValue(run.face, core.skinFaceSize(m.face, sh.coverage, W, H), run.k);
+    run.found = sh.found;
+  }
   const o = { ...core.skinRadii(run.face), eps: core.SKIN_EPS, strength: s.strength / 100, texture: s.texture / 100 };
-  const canvas = skinEngine(W, H).smooth(src, W, H, { w: m.w, h: m.h, data: run.prob }, o);
-  return { canvas, found: sh.found };
+  const canvas = skinEngine(W, H).smooth(src, W, H, { w: run.mw, h: run.mh, data: run.prob }, o);
+  return { canvas, found: run.found };
 }
 
 /* ---------- Tool: smooth skin (video) ---------- */
@@ -6845,12 +6887,18 @@ async function trialSkinFilter(cfg) {
   } finally { core.release(src); skinGPU.release(); }
 }
 
+// cfg.gpu: the graphics chip, as an export uses it; if it cannot run the model, the
+// row says why (an export then uses the CPU).
 async function trialSkinModel(cfg) {
-  const src = skinTrialFrame(1080, 1920), small = core.makeCanvas(1, 1);
+  const src = skinTrialFrame(1080, 1920), small = core.makeCanvas(1, 1), gpu = !!cfg.gpu;
+  const look = async () => {
+    await skinModel(src, 1080, 1920, small, gpu);
+    if (gpu && segmenter.gpuFailed) throw new Error(segmenter.gpuFailed + '; video uses the CPU');
+  };
   try {
-    await skinModel(src, 1080, 1920, small);           // first run loads the model
+    await look();                                       // first run loads the model
     const t0 = performance.now();
-    for (let i = 0; i < cfg.frames; i++) await skinModel(src, 1080, 1920, small);
+    for (let i = 0; i < cfg.frames; i++) await look();
     return { frames: cfg.frames, fps: cfg.frames / ((performance.now() - t0) / 1000) };
   } finally { core.release(src); core.release(small); }
 }

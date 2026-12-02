@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Each entry gives the version, the date and time it was released (Singapore time, 24-hour) and what changed. Why each change was made, and what Gary's runs on the Pixel showed, is in CLAUDE.md.
 
+## v0.11.2, 02/12/26 2210 hrs
+- Video Skin exports faster: the skin model looks at about 7 frames a second instead of every frame, and runs on the graphics chip, falling back to the CPU where it cannot.
+- Video check: the skin model is timed on the CPU and on the graphics chip.
+- Notes: the v0.11.1 lock fix confirmed on the Pixel, and what happens when the app is closed during an export.
+
 ## v0.11.1, 05/11/26 2118 hrs
 - Video export keeps the screen on while it runs.
 - An export that stops while the phone is locked starts again by itself when you come back, instead of sitting still.
