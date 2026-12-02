@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Each entry gives the version, the date and time it was released (Singapore time, 24-hour) and what changed. Why each change was made, and what Gary's runs on the Pixel showed, is in CLAUDE.md.
 
+## v0.12.1, 03/12/26 0119 hrs
+- File check on the start screen: finds out whether this phone lets retouch save over a photo instead of making a copy, by writing a picked photo's own bytes back over it unchanged and reading it again.
+- Long values in the check lists wrap inside their row.
+
 ## v0.12.0, 03/12/26 0021 hrs
 - Video export: a Small window button while a re-encode runs, showing the progress in a floating window so you can use other apps (a trial).
 - The export sheet says what was done each time you were away from retouch during an export.
