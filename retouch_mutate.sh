@@ -344,6 +344,7 @@ video: fit-in crops instead ||| const k = Math.min(r.w / w, r.h / h); ||| const 
 video: fit-in leaves a hairline ||| if (bw >= r.w - 1) bw = r.w; ||| if (bw >= r.w) bw = r.w;
 video: fit-in not centred ||| x: r.x + Math.floor((r.w - bw) / 2) ||| x: r.x
 video: fit-in forgets the place's top ||| y: r.y + Math.floor((r.h - bh) / 2) ||| y: Math.floor((r.h - bh) / 2)
+report: small window line misworded ||| if (env.small) lines.push('Small window: ' + env.small); ||| if (env.small) lines.push('Small window ' + env.small);
 EOF
 )
 
