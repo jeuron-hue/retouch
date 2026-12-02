@@ -125,6 +125,7 @@ resample: x uses the y scale ||| const sx = w / W, sy = h / H; ||| const sx = h 
 files: a longer file passes ||| if (a.length !== b.length) return false; ||| if (a.length > b.length) return false;
 files: first byte not compared ||| for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; ||| for (let i = 1; i < a.length; i++) if (a[i] !== b[i]) return false;
 files: report drops the verdict ||| if (s) lines.push(s.verdict.toUpperCase() + ' ' + c.label + ': ' + s.text); ||| if (s) lines.push(c.label + ': ' + s.text);
+files: Put back row missing ||| { id: 'back', label: 'Put back', optional: true }, ||| // Put back row removed
 box: border divided by the full window ||| a[o + x] = s / (Math.min(w - 1, x + r) - Math.max(0, x - r) + 1); ||| a[o + x] = s / (2 * r + 1);
 box: row sum starts one short ||| for (let x = 0; x < Math.min(r, w); x++) s += line[x]; ||| for (let x = 0; x < Math.min(r, w) - 1; x++) s += line[x];
 box: column pass subtracts a blurred row ||| sum[x] -= ring[slot + x];   // row y - r - 1 ||| sum[x] -= a[(y - r - 1) * w + x];   // row y - r - 1

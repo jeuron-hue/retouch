@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Each entry gives the version, the date and time it was released (Singapore time, 24-hour) and what changed. Why each change was made, and what Gary's runs on the Pixel showed, is in CLAUDE.md.
 
+## v0.12.2, 03/12/26 0301 hrs
+- File check: Write stripped saves a picked photo over itself the way an export would (encoded again, details removed), so you can see what Google Photos makes of it, and Put back restores the original byte for byte.
+- Notes: the File check's runs on the Pixel (a screenshot and a camera photo) are recorded.
+
 ## v0.12.1, 03/12/26 0119 hrs
 - File check on the start screen: finds out whether this phone lets retouch save over a photo instead of making a copy, by writing a picked photo's own bytes back over it unchanged and reading it again.
 - Long values in the check lists wrap inside their row.

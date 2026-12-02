@@ -3367,21 +3367,21 @@ test('file check core: compares bytes exactly and writes a plain report', async 
   assert(r.text === ['retouch 9.9.9 file check, 02/12/26 · 2250 hrs', 'Browser: Chrome 158, Android 17', 'PASS File access in Chrome: available',
     'PASS Photo picked: PXL_1.jpg, 3.1 MB, image/jpeg', 'WATCH Write permission: not yet', 'FAIL Write back: NotAllowedError: no', 'Modified: before a, after b'].join('\n'), 'report:\n' + r.text);
   assert(r.bare === 'retouch 9.9.9 file check, x\nBrowser: y\nFAIL File access in Chrome: not in this browser', 'bare report:\n' + r.bare);
-  assert(JSON.stringify(r.ids) === JSON.stringify(['api', 'pick', 'perm', 'write', 'read']), 'steps ' + r.ids);
+  assert(JSON.stringify(r.ids) === JSON.stringify(['api', 'pick', 'perm', 'strip', 'write', 'read', 'back']), 'steps ' + r.ids);
   await ctx.close();
 }, { core: true });
 
 // Stands in for Android's Files picker: a file in the browser's private storage, which
 // gives the same kind of handle. A test may set window.__handle to hand back a faulty one.
-async function stubPicker(page, bytes) {
-  await page.evaluate(async (b64) => {
+async function stubPicker(page, bytes, name = 'picked.png') {
+  await page.evaluate(async ([b64, name]) => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     const dir = await navigator.storage.getDirectory();
-    const real = await dir.getFileHandle('picked.png', { create: true });
+    const real = await dir.getFileHandle(name, { create: true });
     const w = await real.createWritable(); await w.write(bytes); await w.close();
     window.__picked = real;
     window.showOpenFilePicker = async () => [window.__handle || real];
-  }, Buffer.from(bytes).toString('base64'));
+  }, [Buffer.from(bytes).toString('base64'), name]);
 }
 const pickedBytes = (page) => page.evaluate(async () => Array.from(new Uint8Array(await (await window.__picked.getFile()).arrayBuffer())));
 const fcheckRows = (page) => page.$$eval('#fcheck-list .check-row', (rs) => rs.map((r) => [r.dataset.check, r.querySelector('.v').className.replace('v', '').trim(), r.querySelector('.v').textContent]));
@@ -3464,6 +3464,79 @@ test('file check: a write that breaks the photo is reported, and Save a copy giv
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#fcheck-save')]);
   const got = fs.readFileSync(await dl.path());
   assert(dl.suggestedFilename() === 'picked.png' && Buffer.compare(got, png) === 0, 'the copy is the original, byte for byte');
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
+test('file check: Write stripped saves the photo as an export would, and Put back restores it', async () => {
+  const { ctx, page } = await newApp();
+  // 40 x 20, left red, right blue, with EXIF (turn 6, GPS), XMP, IPTC, a comment and an Ultra HDR gain map.
+  const jpeg = Buffer.from(await page.evaluate(async () => {
+    const c = document.createElement('canvas'); c.width = 40; c.height = 20;
+    const x = c.getContext('2d'); x.fillStyle = '#FF0000'; x.fillRect(0, 0, 20, 20); x.fillStyle = '#0000FF'; x.fillRect(20, 0, 20, 20);
+    const b = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
+    return Array.from(new Uint8Array(await b.arrayBuffer()));
+  }));
+  const orig = plantJpegMetadata(jpeg, { orientation: 6 });
+  await stubPicker(page, orig, 'PXL_20261203.jpg');
+  await page.click('#btn-fcheck-empty');
+  assert(await page.isDisabled('#fcheck-strip') && await page.isHidden('#fcheck-back'), 'nothing to strip before the pick');
+  await page.click('#fcheck-pick');
+  await page.waitForFunction(() => !document.querySelector('#fcheck-strip').disabled);
+  assert((await fcheckRows(page)).length === 5, 'the optional rows wait for a result');
+  await page.click('#fcheck-strip');
+  await page.waitForFunction(() => !document.querySelector('#fcheck-copy').disabled);
+  let rows = await fcheckRows(page);
+  assert(JSON.stringify(rows.map((r) => r[0])) === JSON.stringify(['api', 'pick', 'perm', 'strip', 'write', 'read']), 'rows ' + JSON.stringify(rows));
+  assert(rows.every((r) => r[1] === 'pass'), 'every step passes ' + JSON.stringify(rows));
+  const strip = rows[3][2];
+  assert(/^PASS as a retouch export: JPEG at 92, 20 × 40, \d+ (B|kB) became \d+ (B|kB), removed: (.+)$/.test(strip), 'strip row ' + strip);
+  for (const k of ['EXIF', 'GPS', 'XMP', 'IPTC', 'comment', 'APP2']) assert(strip.includes(k), k + ' named as removed: ' + strip);
+  assert(rows[5][2] === 'PASS the file holds the stripped save, byte for byte. Look at it in Google Photos, then tap Put back', 'read row ' + rows[5][2]);
+  assert((await page.textContent('#fcheck-out')) === 'stripped save written, look, then Put back', 'strip text');
+  assert(await page.isVisible('#fcheck-back') && await page.isVisible('#fcheck-save') && await page.isDisabled('#fcheck-write'), 'Put back and Save a copy offered');
+  // What is in the file now: a clean JPEG, turned upright, no gain map after it.
+  const now = await page.evaluate(async () => {
+    const f = await window.__picked.getFile();
+    const b = new Uint8Array(await f.arrayBuffer());
+    const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
+    const eoi = (() => { for (let i = b.length - 2; i >= 0; i--) if (b[i] === 0xFF && b[i + 1] === 0xD9) return i; return -1; })();
+    return { found: retouch.core.meta.find(b), w: bmp.width, h: bmp.height, soi: b[0] === 0xFF && b[1] === 0xD8, eoiAtEnd: eoi === b.length - 2, soiCount: Array.from(b).filter((v, i) => v === 0xFF && b[i + 1] === 0xD8).length };
+  });
+  assert(now.soi && now.eoiAtEnd && now.soiCount === 1 && now.found.length === 0, 'stripped file ' + JSON.stringify(now));
+  assert(now.w === 20 && now.h === 40, 'turn baked in ' + now.w + ' x ' + now.h);
+  let lines = (await page.textContent('#fcheck-report')).split('\n');
+  assert(JSON.stringify(lines.slice(2, 8).map((l) => l.split(':')[0])) === JSON.stringify(['PASS File access in Chrome', 'PASS Photo picked', 'PASS Write permission', 'PASS Stripped save', 'PASS Write back', 'PASS Read back']), 'report ' + lines);
+  await page.click('#fcheck-back');
+  await page.waitForFunction(() => document.querySelector('[data-check="back"]') && !document.querySelector('#fcheck-copy').disabled);
+  rows = await fcheckRows(page);
+  assert(rows[6][0] === 'back' && rows[6][1] === 'pass' && rows[6][2] === 'PASS the original is back, byte for byte', 'put back row ' + JSON.stringify(rows[6]));
+  const back = await pickedBytes(page);
+  assert(back.length === orig.length && back.every((b, i) => b === orig[i]), 'the original is back, byte for byte');
+  assert((await page.textContent('#fcheck-out')) === 'original put back', 'strip text after');
+  assert(await page.isHidden('#fcheck-back') && await page.isHidden('#fcheck-save'), 'nothing more to put back');
+  lines = (await page.textContent('#fcheck-report')).split('\n');
+  assert(lines[8] === 'PASS Put back: the original is back, byte for byte' && /^Modified: before /.test(lines[9]), 'report end ' + lines.slice(8));
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
+test('file check: a stripped save that cannot be made leaves the photo untouched', async () => {
+  const { ctx, page } = await newApp();
+  const junk = Buffer.from('not a picture at all, just text pretending');
+  await stubPicker(page, junk, 'broken.jpg');
+  await page.click('#btn-fcheck-empty');
+  await page.click('#fcheck-pick');
+  await page.waitForFunction(() => !document.querySelector('#fcheck-strip').disabled);
+  await page.click('#fcheck-strip');
+  await page.waitForFunction(() => !document.querySelector('#fcheck-copy').disabled);
+  const rows = await fcheckRows(page);
+  assert(rows[3][0] === 'strip' && rows[3][1] === 'fail' && /^FAIL could not make it: .+\. Nothing was written$/.test(rows[3][2]), 'strip row ' + JSON.stringify(rows[3]));
+  assert(!rows.some((r) => r[0] === 'write' && r[2] !== 'waiting'), 'nothing written ' + JSON.stringify(rows));
+  assert((await page.textContent('#fcheck-out')) === 'stripped save failed, photo untouched', 'strip text');
+  const back = await pickedBytes(page);
+  assert(back.length === junk.length && back.every((b, i) => b === junk[i]), 'file untouched');
+  assert(await page.isHidden('#fcheck-back') && await page.isHidden('#fcheck-save'), 'nothing to put back');
   assert(page.errors.length === 0, page.errors.join('; '));
   await ctx.close();
 });
