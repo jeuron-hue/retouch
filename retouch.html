@@ -2,7 +2,7 @@
 <!--
 retouch: personal photo editor, installed as a PWA. Everything runs on the phone.
 
-APP_VERSION 0.11.2 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
+APP_VERSION 0.12.0 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
 
 Build notes: vendored files and their pinned versions. Never upgrade one silently;
 change the version here in the same commit as the file.
@@ -885,7 +885,9 @@ fieldset:disabled{opacity:.4}
       <div class="cell"><span class="k">Metadata</span><span class="v" id="vexport-meta"></span></div>
     </div>
     <p class="note" id="vexport-note" hidden></p>
+    <p class="note" id="vexport-away" hidden></p>
     <div class="tiles" style="gap:10px">
+      <button class="btn" id="vexport-pip" hidden style="flex:1;min-height:54px">Small window</button>
       <button class="btn" id="vexport-download" disabled style="flex:1;min-height:54px">Download</button>
       <button class="btn btn-primary" id="vexport-share" disabled style="flex:1.3;min-height:54px">Share</button>
       <button class="btn btn-primary" id="vexport-start" hidden style="flex:1;min-height:54px">Re-encode</button>
@@ -968,7 +970,7 @@ fieldset:disabled{opacity:.4}
    a. Constants
    ============================================================ */
 
-const APP_VERSION = '0.11.2';
+const APP_VERSION = '0.12.0';
 
 // Working-size ceiling. A Pixel 9 Pro XL default photo is 4080 x 3072 (12.5 MP);
 // anything up to that is edited at full resolution. Bigger images (50 MP mode,
@@ -3146,7 +3148,7 @@ core.video.resultText = (r) => {
   return 'supported';
 };
 
-// The plain text Gary copies back. env: { version, when, browser, hdrScreen, clip }.
+// The plain text Gary copies back. env: { version, when, browser, hdrScreen, clip, small, screen }.
 core.video.report = (results, env) => {
   const lines = ['retouch ' + env.version + ' video check, ' + env.when, 'Browser: ' + env.browser, 'HDR screen: ' + (env.hdrScreen ? 'yes' : 'no')];
   for (const c of core.video.CHECKS) {
@@ -3155,6 +3157,7 @@ core.video.report = (results, env) => {
     lines.push(core.video.verdict(r).toUpperCase() + ' ' + c.label + ': ' + core.video.resultText(r));
   }
   lines.push('Open clip: ' + (env.clip || 'none'));
+  if (env.small) lines.push('Small window: ' + env.small);
   if (env.screen) lines.push('Screen: ' + env.screen);
   return lines.join('\n');
 };
@@ -6675,6 +6678,71 @@ const shown = () => new Promise((resolve) => {
   document.addEventListener('visibilitychange', f);
 });
 
+// The small window: a floating picture-in-picture window that shows the export's
+// progress, so Gary can use other apps while a long export runs. It is a video of a
+// canvas: the progress is drawn on the canvas, and the canvas is streamed into a
+// <video> that Chrome floats on top of other apps. Chrome on Android has had the call
+// since 158. Whether the export keeps going while retouch is out of sight is up to
+// Chrome; the sheet reports what happened each time Gary was away, so the Pixel test
+// shows it plainly. (Document picture-in-picture, a window of real page content, is
+// desktop only.)
+const pip = {
+  canvas: null, video: null, on: false, s: null, timer: 0,
+  can() { return !!(document.pictureInPictureEnabled && window.HTMLVideoElement && HTMLVideoElement.prototype.requestPictureInPicture && HTMLCanvasElement.prototype.captureStream); },
+  // s: { verb, f (0 to 1), frames, t0, state ('run', 'ready', 'fail', 'again'), text }.
+  set(s) { this.s = Object.assign(this.s || {}, s); this.draw(); },
+  draw() {
+    const c = this.canvas, s = this.s;
+    if (!c || !s) return;
+    const g = c.getContext('2d'), W = c.width, H = c.height, k = W / 480;
+    g.fillStyle = '#0B0B0B'; g.fillRect(0, 0, W, H);
+    g.textBaseline = 'alphabetic';
+    g.fillStyle = '#F2A33A'; g.font = '500 ' + Math.round(16 * k) + 'px "IBM Plex Mono", monospace';
+    g.fillText('RETOUCH · EXPORT', 24 * k, 36 * k);
+    const pct = Math.round((s.f || 0) * 100);
+    const big = s.state === 'ready' ? 'Ready' : s.state === 'fail' ? 'Failed' : pct + ' %';
+    g.fillStyle = s.state === 'ready' ? '#7DBE8A' : s.state === 'fail' ? '#E57360' : '#EEE8DE';
+    g.font = '600 ' + Math.round(76 * k) + 'px "Barlow Semi Condensed", sans-serif';
+    g.fillText(big, 24 * k, 128 * k);
+    g.fillStyle = '#2E2B27'; g.fillRect(24 * k, 152 * k, 432 * k, 14 * k);
+    g.fillStyle = s.state === 'fail' ? '#E57360' : '#F2A33A'; g.fillRect(24 * k, 152 * k, 432 * k * Math.min(1, s.f || 0), 14 * k);
+    const secs = Math.max(0, ((s.end || performance.now()) - s.t0) / 1000);
+    const line = s.text || (s.frames ? Math.round((s.f || 0) * s.frames) + ' of ' + s.frames + ' frames' : s.verb);
+    g.fillStyle = '#A59E92'; g.font = '400 ' + Math.round(22 * k) + 'px "IBM Plex Mono", monospace';
+    g.fillText(line, 24 * k, 206 * k);
+    // The clock moves every second while the page runs: if it stands still, Chrome has paused retouch.
+    g.fillText(core.video.fmtTime(secs).replace(/\.\d+$/, ''), 24 * k, 244 * k);
+    this.drawn = { big, line };
+  },
+  async open(s) {
+    if (!this.canvas) {
+      this.canvas = document.createElement('canvas');
+      this.canvas.width = 480; this.canvas.height = 270;
+      const v = this.video = document.createElement('video');
+      v.muted = true; v.playsInline = true; v.autoplay = true;
+      v.setAttribute('aria-hidden', 'true');
+      v.style.cssText = 'position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0.01;pointer-events:none';
+      v.addEventListener('enterpictureinpicture', () => { this.on = true; tools.vexport.awayCheck(); });
+      v.addEventListener('leavepictureinpicture', () => { this.on = false; tools.vexport.awayCheck(); });
+      document.body.append(v);
+    }
+    this.set(s);
+    const v = this.video;
+    if (!v.srcObject) v.srcObject = this.canvas.captureStream();
+    clearInterval(this.timer);
+    this.timer = setInterval(() => this.draw(), 1000);
+    if (v.readyState < 1) await new Promise((resolve) => { v.addEventListener('loadedmetadata', resolve, { once: true }); setTimeout(resolve, 2000); });
+    await v.play();
+    await v.requestPictureInPicture();
+  },
+  close() {
+    clearInterval(this.timer); this.timer = 0;
+    if (this.on && document.pictureInPictureElement === this.video) document.exitPictureInPicture().catch(() => {});
+    if (this.video) { this.video.pause(); this.video.srcObject = null; }
+    this.s = null;
+  },
+};
+
 // A copy starts as soon as the sheet opens. A re-encode is slow and changes the
 // picture (HDR becomes SDR), so the sheet says so and waits for a tap.
 tools.vexport = {
@@ -6706,6 +6774,7 @@ tools.vexport = {
     }
     if (j.sound.mode === 'encode') lines.push('The sound is re-encoded: ' + j.sound.why.join('; ') + '.');
     if (j.encode && navigator.wakeLock) lines.push('The screen stays on until it is done.');
+    if (j.encode && pip.can()) lines.push('Small window shows the progress in a floating window while you use other apps.');
     const note = $('#vexport-note');
     note.hidden = !lines.length;
     note.textContent = lines.join(' ');
@@ -6713,12 +6782,60 @@ tools.vexport = {
     $('#vexport-download').hidden = j.encode;
     $('#vexport-start').hidden = !j.encode;
     $('#vexport-meta').textContent = '';
+    $('#vexport-pip').hidden = true;
+    this.away = null;
+    $('#vexport-away').hidden = true; $('#vexport-away').textContent = '';
     if (j.encode) {
       $('#vexport-size').textContent = 'not started';
       $('#vexport-out').textContent = 'tap Re-encode to start';
     } else this.run();
   },
-  close() { this.ticket = (this.ticket || 0) + 1; this.watch = null; wake.off(); },
+  close() { this.ticket = (this.ticket || 0) + 1; this.watch = null; this.away = null; wake.off(); pip.close(); },
+  // Progress, 0 to 1. work adds up the progress made, across starts again, so a spell
+  // away can say how much was done while it lasted.
+  progress(f) {
+    if (f > this.f) this.work += f - this.f;
+    this.f = f;
+    if (pip.s) pip.set({ f, state: 'run' });
+  },
+  // Called when the page is hidden or shown, or the small window opens or closes.
+  // A spell away starts when the page is hidden or the small window is on, and ends
+  // when the page is on screen with the small window off; then one line on the sheet
+  // says how long it was, whether Chrome counted retouch as hidden, and what was done.
+  awayCheck() {
+    const a = this.away;
+    if (!a) return;
+    const t = performance.now(), hidden = document.visibilityState !== 'visible', out = hidden || pip.on;
+    if (!a.since) {
+      if (!out) return;
+      Object.assign(a, { since: t, w0: this.work, f0: this.f, again0: this.again, small: pip.on, hidAt: hidden ? t : 0, hidMs: 0 });
+      return;
+    }
+    a.small = a.small || pip.on;
+    if (hidden) { if (!a.hidAt) a.hidAt = t; } else if (a.hidAt) { a.hidMs += t - a.hidAt; a.hidAt = 0; }
+    if (out) return;
+    const end = Math.max(a.since, Math.min(t, this.doneAt || t)), secs = (t - a.since) / 1000, busy = (end - a.since) / 1000;
+    const frames = Math.round((this.work - a.w0) * this.j.frames), h = a.hidMs / 1000;
+    const seen = h >= secs - 0.5 ? 'hidden' : h < 0.5 ? 'on screen' : 'hidden for ' + core.video.fmtTime(h).replace(/\.\d+$/, '');
+    const pct = (f) => Math.round(f * 100) + ' %';
+    a.lines.push('Away ' + core.video.fmtTime(secs).replace(/\.\d+$/, '') + (a.small ? ', small window on' : '') + ', Chrome counted retouch as ' + seen + ': ' +
+      (frames > 0 ? pct(a.f0) + ' to ' + pct(this.f) + ', ' + frames + ' frames, about ' + Math.round(frames / Math.max(0.001, busy)) + ' fps' : 'no frames made while away') +
+      (this.again > a.again0 ? ', started again' : '') + '.');
+    a.since = 0;
+    const el = $('#vexport-away');
+    el.textContent = a.lines.slice(-4).join(' ');
+    el.hidden = false;
+  },
+  async small() {
+    try {
+      const ready = !!(this.doneAt && this.result);
+      await pip.open({ verb: this.j.encode ? 'encoding' : 'copying', f: ready ? 1 : this.f, frames: this.j.frames, t0: this.t0, end: this.doneAt,
+        state: ready ? 'ready' : this.doneAt ? 'fail' : 'run', text: ready ? 'tap to go back' : this.doneAt ? 'open retouch' : null });
+    } catch (err) {
+      pip.close();
+      notify('The small window did not open: ' + shortError(err), 'watch', { id: 'export', timeout: 8000 });
+    }
+  },
   stall: VIDEO_STALL,
   // again counts the times this export has been started again after the phone was locked.
   run(again = 0) {
@@ -6731,6 +6848,10 @@ tools.vexport = {
     $('#vexport-size').textContent = verb;
     $('#vexport-meta').textContent = '';
     $('#vexport-out').textContent = (this.j.encode ? 'encoding ' + this.j.frames + ' frames' : 'copying the packets') + (again ? ', started again' : '');
+    if (!again) { this.t0 = performance.now(); this.work = 0; this.away = { since: 0, lines: [] }; this.awayCheck(); }
+    this.f = 0; this.again = again; this.doneAt = 0;
+    $('#vexport-pip').hidden = !(this.j.encode && pip.can());
+    if (pip.s) pip.set({ f: 0, text: again ? 'started again' : null });
     const wanted = () => ticket === this.ticket && app.tool === this;
     // The watch: when the last frame came, the slowest frame so far (not counting a
     // spell with the page hidden), whether the phone was locked during this run, and
@@ -6750,13 +6871,16 @@ tools.vexport = {
       if (watch.hooks.cancel) watch.hooks.cancel();
       if (again >= VIDEO_RESTARTS) {
         wake.off();
+        this.doneAt = performance.now();
+        $('#vexport-pip').hidden = true;
+        if (pip.s) pip.set({ state: 'fail', text: 'open retouch', end: this.doneAt });
         $('#vexport-size').textContent = '';
         $('#vexport-meta').innerHTML = '<span class="status-fail">Fail</span> ';
-        $('#vexport-meta').append(document.createTextNode('stopped each time the phone locked; keep the screen on and open Export again'));
+        $('#vexport-meta').append(document.createTextNode('stopped each time retouch was out of sight; keep it on screen and open Export again'));
         $('#vexport-out').textContent = 'failed';
         return true;
       }
-      notify('The export stopped while the phone was locked, so it started again from the beginning.', 'watch', { id: 'export', timeout: 8000 });
+      notify('The export stopped while retouch was out of sight, so it started again from the beginning.', 'watch', { id: 'export', timeout: 8000 });
       this.run(again + 1);
       return true;
     };
@@ -6770,9 +6894,12 @@ tools.vexport = {
       await nextFrame();
       try {
         const r = await exportClip(app.video, app.video.history.current, exportName(),
-          (f) => { if (wanted()) { moved(); $('#vexport-size').textContent = verb + ' ' + Math.round(f * 100) + ' %'; } }, wanted, watch.hooks);
+          (f) => { if (wanted()) { moved(); this.progress(f); $('#vexport-size').textContent = verb + ' ' + Math.round(f * 100) + ' %'; } }, wanted, watch.hooks);
         if (!r || !wanted()) return null;
         this.result = r;
+        this.doneAt = performance.now();
+        $('#vexport-pip').hidden = true;
+        if (pip.s) pip.set({ f: 1, state: 'ready', text: 'tap to go back', end: this.doneAt });
         $('#vexport-size').textContent = fmtBytes(r.file.size);
         $('#vexport-meta').innerHTML = '<span class="status-pass">Pass</span> none found';
         $('#vexport-out').textContent = 'ready' + (r.j.encode ? ' · encoded in ' + Math.round(r.seconds) + ' s' : '');
@@ -6788,6 +6915,9 @@ tools.vexport = {
         $('#vexport-meta').innerHTML = '<span class="status-fail">Fail</span> ';
         $('#vexport-meta').append(document.createTextNode(shortError(err)));
         $('#vexport-out').textContent = 'failed';
+        this.doneAt = performance.now();
+        $('#vexport-pip').hidden = true;
+        if (pip.s) pip.set({ state: 'fail', text: 'open retouch', end: this.doneAt });
         return null;
       } finally {
         if (wanted()) { clearInterval(timer); wake.off(); }
@@ -6823,7 +6953,9 @@ tools.vexport = {
 $('#vexport-download').addEventListener('click', () => tools.vexport.download());
 $('#vexport-share').addEventListener('click', () => tools.vexport.share());
 $('#vexport-start').addEventListener('click', () => tools.vexport.run());
+$('#vexport-pip').addEventListener('click', () => tools.vexport.small());
 document.addEventListener('visibilitychange', () => {
+  tools.vexport.awayCheck();
   const w = tools.vexport.watch;
   if (document.visibilityState === 'visible') {
     wake.get();
@@ -6985,7 +7117,8 @@ tools.vcheck = {
   report() {
     const c = app.check, v = app.video;
     return core.video.report(c.results, { version: APP_VERSION, when: c.when, browser: c.browser, hdrScreen: matchMedia('(dynamic-range: high)').matches,
-      clip: v ? v.clips.map((c) => core.video.describe(c.info) + ' (' + c.info.codecString + ')').join('; ') : null, screen: screenFacts() });
+      clip: v ? v.clips.map((c) => core.video.describe(c.info) + ' (' + c.info.codecString + ')').join('; ') : null,
+      small: 'video picture-in-picture ' + (pip.can() ? 'yes' : 'no') + ', document picture-in-picture ' + ('documentPictureInPicture' in window ? 'yes' : 'no'), screen: screenFacts() });
   },
   render() {
     const list = $('#vcheck-list');
@@ -7119,7 +7252,7 @@ window.retouch = {
   BG_MIN_PERSON, BG_PREVIEW_LONG, BG_FEATHER_STEP, BG_VENDOR, SPOT_LARGE,
   core, app, view, tools, segmenter, openFile, openTool, closeTool, commit, commitTexts, encodeImage, fontsReady, undo, redo, draw,
   player, pl, loadMediabunny, readClip, exportClip, joinPlan, checkOne, VIDEO_EXPORT_TEMP,
-  skinGPU, skinCPU, skinRun, skinFrame, SKIN_GPU_TILE,
+  skinGPU, skinCPU, skinRun, skinFrame, SKIN_GPU_TILE, pip,
   readPixels(src, x = 0, y = 0, w = src.width, h = src.height) {
     const c = core.makeCanvas(src.width, src.height);
     const ctx = c.getContext('2d', { willReadFrequently: true });

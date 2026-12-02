@@ -217,7 +217,7 @@ async function newApp({ sw = false, init = null, viewport = { width: 412, height
     if (u.protocol === 'blob:' || u.protocol === 'data:') return;
     if (u.origin !== BASE && u.hostname !== 'csp-probe.example') foreignRequests.push(r.url());
   });
-  for (const f of [].concat(init || [])) await ctx.addInitScript(f);
+  for (const f of [].concat(init || [])) await (Array.isArray(f) ? ctx.addInitScript(f[0], f[1]) : ctx.addInitScript(f));
   const page = await ctx.newPage();
   page.errors = [];
   page.on('pageerror', (e) => page.errors.push(e.message));
@@ -3272,7 +3272,7 @@ test('video core: edit history, MP4 dates and metadata finder, check report (ind
       opus: { supported: true, ran: null, error: 'EncodingError: boom' }, 'aac-dec': { supported: true, ran: null, error: null },
       'hevc-dec': { supported: false, ran: null, error: 'TypeError: bad' }, 'h264-1080p60': { supported: true, ran: { seconds: 1, chunks: 47 }, error: null } };
     return { text: v.report(res, { version: '9.9.9', when: '29/10/26 · 1630 hrs', browser: 'Chrome 141, Android 15, Pixel 9 Pro XL', hdrScreen: true, clip: null }),
-      withScreen: v.report({}, { version: '9.9.9', when: 'x', browser: 'y', hdrScreen: false, clip: null, screen: 'window 412 × 869' }).split('\n').slice(-2),
+      withScreen: v.report({}, { version: '9.9.9', when: 'x', browser: 'y', hdrScreen: false, clip: null, small: 'video picture-in-picture yes', screen: 'window 412 × 869' }).split('\n').slice(-3),
       verdicts: Object.values(res).map(v.verdict), ids: v.CHECKS.map((c) => c.id), labels: v.CHECKS.map((c) => c.label), configs: v.CHECKS.map((c) => c.config) };
   });
   assert(rep.text === ['retouch 9.9.9 video check, 29/10/26 · 1630 hrs', 'Browser: Chrome 141, Android 15, Pixel 9 Pro XL', 'HDR screen: yes',
@@ -3280,7 +3280,7 @@ test('video core: edit history, MP4 dates and metadata finder, check report (ind
     'FAIL AAC encode 48 kHz stereo: not supported', 'WATCH Opus encode 48 kHz stereo: says yes, but the trial failed: EncodingError: boom',
     'FAIL HEVC decode 4K 60 fps: not supported (TypeError: bad)', 'PASS AAC decode 48 kHz stereo: supported', 'Open clip: none'].join('\n'), 'report:\n' + rep.text);
   assert(JSON.stringify(rep.verdicts) === JSON.stringify(['pass', 'fail', 'watch', 'pass', 'fail', 'pass']), 'verdicts ' + rep.verdicts);
-  assert(JSON.stringify(rep.withScreen) === JSON.stringify(['Open clip: none', 'Screen: window 412 × 869']), 'screen line ' + rep.withScreen);
+  assert(JSON.stringify(rep.withScreen) === JSON.stringify(['Open clip: none', 'Small window: video picture-in-picture yes', 'Screen: window 412 × 869']), 'screen line ' + rep.withScreen);
   // What the brief asks the check to cover: H.264 at the Pixel's sizes and rates, and AAC.
   const need = { 'H.264 encode 1080p 30 fps': [1920, 1080, 30], 'H.264 encode 1080p 60 fps': [1920, 1080, 60], 'H.264 encode 4K 30 fps': [3840, 2160, 30], 'H.264 encode 4K 60 fps': [3840, 2160, 60] };
   for (const [label, [w, hh, fr]] of Object.entries(need)) {
@@ -3330,6 +3330,7 @@ test('video check: opens from the empty screen, runs every check, copies a plain
   assert(clip === shown && /^retouch \d+\.\d+\.\d+ video check, \d\d\/\d\d\/\d\d/.test(clip), 'copied report: ' + clip.slice(0, 80));
   for (const l of ['H.264 encode 1080p 30 fps', 'H.264 encode 1080p 60 fps', 'H.264 encode 4K 30 fps', 'H.264 encode 4K 60 fps', 'AAC encode 48 kHz stereo', 'HDR screen:', 'Open clip: none',
     'Skin model on the CPU, one frame', 'Skin model on the graphics chip, one frame', 'Skin filter on the graphics chip 1080 × 1920', 'Skin filter on the graphics chip 2160 × 3840']) assert(clip.includes(l), 'report lacks ' + l);
+  assert(/\nSmall window: video picture-in-picture (yes|no), document picture-in-picture (yes|no)\n/.test(clip), 'small window line');
   assert(/\nScreen: window 412 × 915, visible 412 × 915, layout 915, 100dvh 915, bottom inset 0, page 915$/.test(clip), 'screen line: ' + clip.split('\n').pop());
   assert(!clip.includes('—'), 'no em dashes');
   const strip = await page.textContent('#vcheck-out');
@@ -4657,7 +4658,7 @@ test('video export: keeps the screen on; after the phone locks, a run that stall
   await page.evaluate(() => window.__setVisible(true));
   await page.waitForFunction(() => /started again/.test(document.querySelector('#vexport-out').textContent), null, { timeout: 10000 });
   assert(Date.now() - t0 > 900, 'waits for the stall time before starting again');
-  assert(/stopped while the phone was locked, so it started again from the beginning/.test(await page.textContent('.notice[data-id="export"]')), 'notice: ' + await page.textContent('.notice[data-id="export"]'));
+  assert(/stopped while retouch was out of sight, so it started again from the beginning/.test(await page.textContent('.notice[data-id="export"]')), 'notice: ' + await page.textContent('.notice[data-id="export"]'));
   await done();
   s = await status();
   assert(/^ready/.test(s[1]) && /Pass/.test(s[2]), 'finished after one start again: ' + s);
@@ -4703,7 +4704,7 @@ test('video export: keeps the screen on; after the phone locks, a run that stall
   }
   await done();
   s = await status();
-  assert(/Fail/.test(s[2]) && /stopped each time the phone locked; keep the screen on and open Export again/.test(s[2]) && s[1] === 'failed', 'gives up: ' + s);
+  assert(/Fail/.test(s[2]) && /stopped each time retouch was out of sight; keep it on screen and open Export again/.test(s[2]) && s[1] === 'failed', 'gives up: ' + s);
   assert(/off$/.test(await page.evaluate(() => window.__wakeLog.join())), 'the hold is let go when it gives up');
   // Closing the sheet mid-run lets the hold go too.
   await page.click('.sheet-panel[data-tool="vexport"] [data-cancel]');
@@ -4714,6 +4715,104 @@ test('video export: keeps the screen on; after the phone locks, a run that stall
   assert(/off$/.test(await page.evaluate(() => window.__wakeLog.join())), 'closing the sheet lets the hold go');
   assert(page.errors.length === 0, page.errors.join('; '));
   await ctx.close();
+});
+
+// Picture-in-picture as Chrome on Android 158 offers it, or (on: false) not at all. The
+// stub floats nothing; it logs open and close and fires the events a real window fires.
+const PIP_INIT = (on) => {
+  const log = (window.__pipLog = []);
+  let el = null;
+  Object.defineProperty(Document.prototype, 'pictureInPictureEnabled', { configurable: true, get: () => on });
+  Object.defineProperty(Document.prototype, 'pictureInPictureElement', { configurable: true, get: () => el });
+  if (!on) { delete HTMLVideoElement.prototype.requestPictureInPicture; return; }
+  HTMLVideoElement.prototype.requestPictureInPicture = async function () {
+    log.push('open ' + this.readyState + (this.paused ? ' paused' : ' playing'));
+    el = this;
+    this.dispatchEvent(new Event('enterpictureinpicture'));
+    return { width: 240, height: 135 };
+  };
+  Document.prototype.exitPictureInPicture = async function () {
+    const v = el;
+    if (!v) return;
+    log.push('close');
+    el = null;
+    v.dispatchEvent(new Event('leavepictureinpicture'));
+  };
+};
+
+test('video export: the small window shows the progress, and the sheet says what was done while away', async () => {
+  const { ctx, page } = await newApp({ init: [BG_INIT, LOCK_INIT, [PIP_INIT, true]] });
+  await loadVideo(page, await makeClip(page, { face: true, frames: 60 }));
+  // A copy is quick: no small window.
+  await page.click('#btn-export');
+  await page.waitForFunction(() => !document.querySelector('#vexport-download').disabled);
+  assert(!(await page.isVisible('#vexport-pip')), 'no small window for a copy');
+  await page.click('.sheet-panel[data-tool="vexport"] [data-cancel]');
+  await page.evaluate(() => window.__fakeSkin([205, 150, 125], 80));
+  await page.evaluate(() => { retouch.app.video.history.push({ skin: { strength: 80, texture: 30 } }, 'Smooth skin'); });
+  await page.click('#btn-export');
+  assert(/Small window shows the progress in a floating window while you use other apps\./.test(await page.textContent('#vexport-note')), 'note ' + await page.textContent('#vexport-note'));
+  assert(!(await page.isVisible('#vexport-pip')), 'no small window before Re-encode');
+  const halfway = () => page.waitForFunction(() => /encoding [2-9]\d %/.test(document.querySelector('#vexport-size').textContent), null, { timeout: 60000 });
+  const done = () => page.waitForFunction(() => !document.querySelector('#vexport-download').disabled || /Fail/.test(document.querySelector('#vexport-meta').textContent), null, { timeout: 60000 });
+  await page.click('#vexport-start');
+  await page.waitForFunction(() => /encoding \d+ %/.test(document.querySelector('#vexport-size').textContent), null, { timeout: 60000 });
+  assert(await page.isVisible('#vexport-pip'), 'Small window offered while encoding');
+  await page.click('#vexport-pip');
+  await page.waitForFunction(() => window.__pipLog.length > 0);
+  assert(/^open [1-4] playing$/.test(await page.evaluate(() => window.__pipLog[0])), 'the window holds a playing video: ' + await page.evaluate(() => window.__pipLog[0]));
+  // What the window shows: the percent, the frames and a moving clock.
+  const drawn = () => page.evaluate(() => retouch.pip.drawn);
+  await halfway();
+  let d = await drawn();
+  assert(/^\d+ %$/.test(d.big) && /^\d+ of 60 frames$/.test(d.line), 'window while encoding: ' + JSON.stringify(d));
+  // Away with the window on: hidden, then the window closes, then back on screen.
+  await page.evaluate(() => window.__setVisible(false));
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => document.exitPictureInPicture());
+  assert(await page.isHidden('#vexport-away'), 'no line until back on screen');
+  await page.evaluate(() => window.__setVisible(true));
+  const away = await page.textContent('#vexport-away');
+  assert(/^Away 0:0\d, small window on, Chrome counted retouch as hidden( for 0:0\d)?: \d+ % to \d+ %, \d+ frames, about \d+ fps\.$/.test(away), 'away line: ' + away);
+  await done();
+  assert(/Pass/.test(await page.textContent('#vexport-meta')), 'export finished');
+  assert(!(await page.isVisible('#vexport-pip')), 'no Small window once ready');
+  // The window shows Ready at the end, and the bar is full in amber.
+  await page.evaluate(() => retouch.tools.vexport.small());
+  d = await drawn();
+  assert(d.big === 'Ready' && d.line === 'tap to go back', 'window when ready: ' + JSON.stringify(d));
+  const px = await page.evaluate(() => Array.from(retouch.pip.canvas.getContext('2d').getImageData(450, 158, 1, 1).data));
+  assert(px[0] > 230 && px[1] > 150 && px[1] < 175 && px[2] < 70, 'bar full in amber: ' + px);
+  // Away without the window: one more line.
+  await page.evaluate(() => document.exitPictureInPicture());
+  await page.evaluate(() => { window.__setVisible(false); window.__setVisible(true); });
+  const lines = await page.textContent('#vexport-away');
+  assert(/ Away 0:00, Chrome counted retouch as hidden: no frames made while away\.$/.test(lines), 'second line: ' + lines);
+  // Closing the sheet closes the window.
+  await page.click('.sheet-panel[data-tool="vexport"] [data-cancel]');
+  await page.click('#btn-export');
+  assert(await page.isHidden('#vexport-away'), 'a new export starts with no away lines');
+  await page.click('#vexport-start');
+  await halfway();
+  await page.click('#vexport-pip');
+  await page.waitForFunction(() => retouch.pip.on);
+  await page.click('.sheet-panel[data-tool="vexport"] [data-cancel]');
+  await page.waitForFunction(() => !retouch.pip.on);
+  assert(/close$/.test(await page.evaluate(() => window.__pipLog.join())), 'closing the sheet closes the window: ' + await page.evaluate(() => window.__pipLog.join()));
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+
+  // A phone without picture-in-picture: no button, no sentence.
+  const b = await newApp({ init: [BG_INIT, [PIP_INIT, false]] });
+  await loadVideo(b.page, await makeClip(b.page, { face: true, frames: 20 }));
+  await b.page.evaluate(() => window.__fakeSkin([205, 150, 125], 80));
+  await b.page.evaluate(() => { retouch.app.video.history.push({ skin: { strength: 80, texture: 30 } }, 'Smooth skin'); });
+  await b.page.click('#btn-export');
+  assert(!/Small window/.test(await b.page.textContent('#vexport-note')), 'no sentence without picture-in-picture');
+  await b.page.click('#vexport-start');
+  await b.page.waitForFunction(() => /encoding \d+ %/.test(document.querySelector('#vexport-size').textContent), null, { timeout: 60000 });
+  assert(!(await b.page.isVisible('#vexport-pip')), 'no button without picture-in-picture');
+  await b.ctx.close();
 });
 
 /* ---------- Runner ---------- */
