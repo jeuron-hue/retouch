@@ -3541,6 +3541,210 @@ test('file check: a stripped save that cannot be made leaves the photo untouched
   await ctx.close();
 });
 
+// A little-endian TIFF block like a Pixel's: IFD0 with orientation, make, DateTime and
+// the Exif pointer; the Exif directory with exposure, DateTimeOriginal, its offset and
+// subsec. dates: { ifd0, original, offset, subsec }, any of which may be left out.
+function pixelTiff(dates = {}) {
+  const ifd0 = [], sub = [], data = [];
+  let dataAt = 0;   // filled in below
+  const text = (list, tag, v) => { if (v !== undefined) list.push([tag, 2, v.length + 1, v]); };
+  ifd0.push([0x010F, 2, 7, 'Google']);
+  ifd0.push([0x0112, 3, 1, 1]);
+  text(ifd0, 0x0132, dates.ifd0);
+  ifd0.push([0x8769, 4, 1, 'SUB']);
+  sub.push([0x829D, 3, 1, 17]);
+  text(sub, 0x9003, dates.original);
+  text(sub, 0x9011, dates.offset);
+  text(sub, 0x9291, dates.subsec);
+  const ifd0At = 8, subAt = ifd0At + 2 + ifd0.length * 12 + 4;
+  dataAt = subAt + 2 + sub.length * 12 + 4;
+  const b = Buffer.alloc(dataAt + 200);
+  b.write('II', 0, 'latin1'); b.writeUInt16LE(42, 2); b.writeUInt32LE(ifd0At, 4);
+  const put = (at, list) => {
+    b.writeUInt16LE(list.length, at);
+    list.forEach(([tag, type, count, v], k) => {
+      const e = at + 2 + k * 12;
+      b.writeUInt16LE(tag, e); b.writeUInt16LE(type, e + 2); b.writeUInt32LE(count, e + 4);
+      if (v === 'SUB') b.writeUInt32LE(subAt, e + 8);
+      else if (typeof v === 'number') b.writeUInt16LE(v, e + 8);
+      else if (count <= 4) b.write(v, e + 8, 'latin1');
+      else { b.writeUInt32LE(dataAt, e + 8); b.write(v + '\0', dataAt, 'latin1'); dataAt += count; }
+    });
+    b.writeUInt32LE(0, at + 2 + list.length * 12);
+  };
+  put(ifd0At, ifd0); put(subAt, sub);
+  return b.subarray(0, dataAt);
+}
+const PIXEL_DATES = { ifd0: '2026:12:01 10:00:00', original: '2026:11:30 15:47:26', offset: '+08:00', subsec: '437' };
+// A camera-style JPEG: the date EXIF first, then XMP, Content Credentials (APP11), MPF and a gain map.
+function cameraJpeg(jpeg, dates = PIXEL_DATES) {
+  const exif = jpegSeg(0xE1, Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), pixelTiff(dates)]));
+  const xmp = jpegSeg(0xE1, Buffer.concat([Buffer.from('http://ns.adobe.com/xap/1.0/\0', 'latin1'), Buffer.from(XMP_PACKET)]));
+  const c2pa = jpegSeg(0xEB, Buffer.from('JP\0\x01c2pa test', 'latin1'));
+  const mpf = jpegSeg(0xE2, Buffer.concat([Buffer.from('MPF\0', 'latin1'), Buffer.alloc(16, 1)]));
+  const gainMap = Buffer.concat([Buffer.from([0xFF, 0xD8]), exif, Buffer.from([0xFF, 0xD9])]);
+  return Buffer.concat([jpeg.subarray(0, 2), exif, xmp, c2pa, mpf, jpeg.subarray(2), gainMap]);
+}
+const canvasJpeg = (page) => page.evaluate(async () => {
+  const c = document.createElement('canvas'); c.width = 40; c.height = 20;
+  const x = c.getContext('2d'); x.fillStyle = '#FF0000'; x.fillRect(0, 0, 20, 20); x.fillStyle = '#0000FF'; x.fillRect(20, 0, 20, 20);
+  const b = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
+  return Array.from(new Uint8Array(await b.arrayBuffer()));
+}).then((a) => Buffer.from(a));
+
+test('save over core: reads the date taken, writes only the date, and refuses anything more', async () => {
+  const { ctx, page } = await newApp();
+  const clean = await canvasJpeg(page);
+  const b64 = (b) => Buffer.from(b).toString('base64');
+  const xmpOnly = Buffer.concat([clean.subarray(0, 2), jpegSeg(0xE1, Buffer.concat([Buffer.from('http://ns.adobe.com/xap/1.0/\0', 'latin1'), Buffer.from(XMP_PACKET)])), clean.subarray(2)]);
+  const exifOnly = Buffer.concat([clean.subarray(0, 2), jpegSeg(0xE1, Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), pixelTiff(PIXEL_DATES)])), clean.subarray(2)]);
+  const r = await page.evaluate(([clean, full, ifd0Only, bad, none, png, xmpOnly, exifOnly]) => {
+    const m = retouch.core.meta, d = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+    const c = d(clean);
+    const pixel = m.exifDate(d(full));
+    const both = m.withExif(c, m.dateTiff(pixel));
+    const bare = m.withExif(c, m.dateTiff({ date: '2026:01:02 03:04:05', offset: '', subsec: '' }));
+    const short = m.withExif(c, m.dateTiff({ date: '2026:01:02 03:04:05', offset: '-05:30', subsec: '7' }));
+    const over = m.saveOverBytes(c, d(full));
+    let threw = '';
+    try { m.saveOverBytes(d(full), d(full)); } catch (e) { threw = e.message; }
+    let threwXmp = '', threwTags = '';
+    try { m.saveOverBytes(d(xmpOnly), d(full)); } catch (e) { threwXmp = e.message; }
+    try { m.saveOverBytes(d(exifOnly), d(full)); } catch (e) { threwTags = e.message; }
+    const pngOver = m.saveOverBytes(d(png), d(full));
+    return {
+      pixel, ifd0Only: m.exifDate(d(ifd0Only)), bad: m.exifDate(d(bad)), none: m.exifDate(d(none)), png: m.exifDate(d(png)),
+      both: m.exifDate(both), bothTags: m.exifTags(both), bothFound: m.find(both),
+      jfifFirst: both[2] === 0xFF && both[3] === 0xE0, app1After: both[4 + ((both[4] << 8) | both[5])] === 0xFF && both[5 + ((both[4] << 8) | both[5])] === 0xE1,
+      bare: m.exifDate(bare), bareTags: m.exifTags(bare), short: m.exifDate(short),
+      over: m.exifDate(over.bytes), overDate: over.date, overTags: m.exifTags(over.bytes), threw,
+      pngSame: pngOver.bytes.length === d(png).length && pngOver.date === null,
+      label: m.dateLabel(pixel), noneTags: m.exifTags(c), threwXmp, threwTags,
+    };
+  }, [b64(clean), b64(cameraJpeg(clean)), b64(cameraJpeg(clean, { ifd0: '2025:06:07 08:09:10' })),
+    b64(cameraJpeg(clean, { original: '2026-11-30 15:47' })), b64(clean), b64(makePng(4, 4, () => [1, 2, 3, 255])), b64(xmpOnly), b64(exifOnly)]);
+  const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  assert(eq(r.pixel, { date: '2026:11:30 15:47:26', offset: '+08:00', subsec: '437' }), 'reads the Pixel date ' + JSON.stringify(r.pixel));
+  assert(eq(r.ifd0Only, { date: '2025:06:07 08:09:10', offset: '', subsec: '' }), 'falls back to DateTime ' + JSON.stringify(r.ifd0Only));
+  assert(r.bad === null && r.none === null && r.png === null, 'no date ' + JSON.stringify([r.bad, r.none, r.png]));
+  assert(eq(r.both, r.pixel) && eq(r.bothTags, [0x8769, 0x9003, 0x9011, 0x9291]) && eq(r.bothFound, ['EXIF']), 'round trip ' + JSON.stringify([r.both, r.bothTags, r.bothFound]));
+  assert(r.jfifFirst && r.app1After, 'EXIF goes after the JFIF header');
+  assert(eq(r.bare, { date: '2026:01:02 03:04:05', offset: '', subsec: '' }) && eq(r.bareTags, [0x8769, 0x9003]), 'date alone ' + JSON.stringify([r.bare, r.bareTags]));
+  assert(eq(r.short, { date: '2026:01:02 03:04:05', offset: '-05:30', subsec: '7' }), 'short subsec inline ' + JSON.stringify(r.short));
+  assert(eq(r.over, r.pixel) && eq(r.overDate, r.pixel) && eq(r.overTags, [0x8769, 0x9003, 0x9011, 0x9291]), 'save over bytes ' + JSON.stringify([r.over, r.overTags]));
+  assert(/^More than the date would be kept: /.test(r.threw) && /XMP/.test(r.threw), 'refuses a file with more ' + r.threw);
+  assert(r.pngSame, 'a PNG gets no date');
+  assert(r.threwXmp === 'More than the date would be kept: EXIF, XMP', 'refuses XMP alone ' + r.threwXmp);
+  assert(r.threwTags === 'More than the date would be kept: EXIF, EXIF, 271, 274, 306, 33437', 'refuses camera tags ' + r.threwTags);
+  assert(r.label === '30/11/26 1547 hrs' && eq(r.noneTags, []), 'label ' + r.label);
+  await ctx.close();
+}, { core: true });
+
+const overNotice = (page) => page.waitForFunction(() => { const n = document.querySelector('.notice[data-id="export"]'); return n && window.retouch.app.busyCount === 0 && n.textContent; }).then((h) => h.jsonValue());
+async function openOver(page, bytes, name) {
+  await stubPicker(page, bytes, name);
+  await page.evaluate(() => { window.__before = window.retouch.app.edits; });
+  await page.click(await page.isVisible('#btn-open-over') ? '#btn-open-over' : '#btn-open-over-top');
+  await page.waitForFunction(() => window.retouch.app.edits && window.retouch.app.edits !== window.__before && window.retouch.app.source && window.retouch.app.busyCount === 0);
+  await page.click('#btn-export');
+  await page.waitForFunction(() => !document.querySelector('#export-download').disabled);
+}
+
+test('save over: a photo opened from Files is saved over itself with only its date taken, and Undo puts it back', async () => {
+  const { ctx, page } = await newApp();
+  const orig = cameraJpeg(await canvasJpeg(page));
+  assert(await page.isVisible('#btn-open-over'), 'Open to save over on the empty screen');
+  await openOver(page, orig, 'PXL_20261130_074726437.jpg');
+  assert(await page.isVisible('#export-over') && !(await page.isDisabled('#export-over')), 'Save over offered');
+  assert((await page.textContent('#export-over-note')) === 'Writes over PXL_20261130_074726437.jpg as JPEG at 92. Keeps its date taken, 30/11/26 1547 hrs; strips everything else.', 'note ' + await page.textContent('#export-over-note'));
+  // Cancel leaves the file alone.
+  await page.click('#export-over');
+  assert(await page.isVisible('#export-over-confirm') && await page.isHidden('#export-over'), 'confirm step');
+  assert((await page.textContent('#export-over-ask')) === 'Replace PXL_20261130_074726437.jpg on this phone? Its date taken stays; its camera details, place and Ultra HDR go. Google Photos cannot undo this. retouch can, while it stays open.', 'ask ' + await page.textContent('#export-over-ask'));
+  await page.click('#export-over-cancel');
+  assert(await page.isHidden('#export-over-confirm') && await page.isVisible('#export-over'), 'cancelled');
+  let now = Buffer.from(await pickedBytes(page));
+  assert(Buffer.compare(now, orig) === 0, 'cancel wrote nothing');
+  await page.click('#export-over');
+  await page.click('#export-over-go');
+  const text = await overNotice(page);
+  assert(/^Pass Saved over PXL_20261130_074726437\.jpg, 40 × 20, \d+ (B|kB)\. Kept its date taken, 30\/11\/26 1547 hrs; stripped everything else\.Undo×$/.test(text), 'notice ' + text);
+  const got = await page.evaluate(async () => {
+    const f = await window.__picked.getFile();
+    const b = new Uint8Array(await f.arrayBuffer());
+    const m = retouch.core.meta, bmp = await createImageBitmap(f);
+    return { date: m.exifDate(b), tags: m.exifTags(b), found: m.find(b), w: bmp.width, h: bmp.height, size: b.length };
+  });
+  assert(JSON.stringify(got.date) === JSON.stringify({ date: '2026:11:30 15:47:26', offset: '+08:00', subsec: '437' }), 'date kept ' + JSON.stringify(got.date));
+  assert(JSON.stringify(got.tags) === JSON.stringify([0x8769, 0x9003, 0x9011, 0x9291]) && JSON.stringify(got.found) === JSON.stringify(['EXIF']), 'only the date ' + JSON.stringify(got));
+  assert(got.w === 40 && got.h === 20 && got.size < orig.length, 'the edit itself ' + JSON.stringify(got));
+  await page.click('.notice[data-id="export"] .btn');
+  await page.waitForFunction(() => /Put PXL_20261130_074726437\.jpg back as it was, byte for byte\./.test((document.querySelector('.notice[data-id="export"]') || {}).textContent || ''));
+  now = Buffer.from(await pickedBytes(page));
+  assert(Buffer.compare(now, orig) === 0, 'Undo puts the original back byte for byte');
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
+test('save over: only for photos opened from Files, never shrinks or loses transparency, and puts the original back when a write goes wrong', async () => {
+  const { ctx, page } = await newApp();
+  // Opened the usual way: no Save over.
+  await load(page, gradient());
+  await page.click('#btn-export');
+  await page.waitForFunction(() => !document.querySelector('#export-download').disabled);
+  assert(await page.isHidden('#export-over-box'), 'no Save over for a photo from the photo picker');
+  await page.click('.sheet-panel[data-tool="export"] [data-cancel]');
+  // A PNG with no date: everything stripped, and said so.
+  const png = gradient();
+  await openOver(page, png, 'Screenshot_20261202-162653.png');
+  assert((await page.textContent('#export-over-note')) === 'Writes over Screenshot_20261202-162653.png as PNG. It has no date taken to keep, so everything is stripped.', 'png note ' + await page.textContent('#export-over-note'));
+  // Scaled down on open: blocked.
+  await page.click('.sheet-panel[data-tool="export"] [data-cancel]');
+  await page.evaluate(() => { window.retouch.app.source.scaled = true; });
+  await page.click('#btn-export');
+  assert(await page.isDisabled('#export-over') && /opened scaled down to the working limit/.test(await page.textContent('#export-over-note')), 'scaled ' + await page.textContent('#export-over-note'));
+  await page.click('.sheet-panel[data-tool="export"] [data-cancel]');
+  // A JPEG with transparent areas: blocked.
+  const orig = cameraJpeg(await canvasJpeg(page));
+  await openOver(page, orig, 'PXL_1.jpg');
+  await page.click('.sheet-panel[data-tool="export"] [data-cancel]');
+  await page.evaluate(() => retouch.commit('Clear', (src) => { const c = retouch.core.makeCanvas(src.width, src.height); const x = c.getContext('2d'); x.drawImage(src, 0, 0); x.clearRect(0, 0, 5, 5); return c; }));
+  await idle(page);
+  await page.click('#btn-export');
+  assert(await page.isDisabled('#export-over') && /transparent areas, which a JPEG cannot hold/.test(await page.textContent('#export-over-note')), 'alpha ' + await page.textContent('#export-over-note'));
+  await page.click('.sheet-panel[data-tool="export"] [data-cancel]');
+  // Permission refused: nothing written.
+  await openOver(page, orig, 'PXL_2.jpg');
+  await page.evaluate(() => { const real = window.__picked; window.retouch.app.source.handle = { kind: 'file', name: real.name, getFile: () => real.getFile(), requestPermission: async () => 'denied', createWritable: () => real.createWritable() }; });
+  await page.click('#export-over');
+  await page.click('#export-over-go');
+  let text = await overNotice(page);
+  assert(text === 'Fail Chrome did not allow writing to PXL_2.jpg. Nothing was changed.×', 'refused ' + text);
+  assert(Buffer.compare(Buffer.from(await pickedBytes(page)), orig) === 0, 'untouched after a refusal');
+  // A write that leaves the wrong bytes: the original goes back by itself.
+  await page.evaluate(() => {
+    const real = window.__picked; let n = 0;
+    window.retouch.app.source.handle = { kind: 'file', name: real.name, getFile: () => real.getFile(), requestPermission: async () => 'granted',
+      createWritable: async () => {
+        const w = await real.createWritable();
+        if (n++ > 0) return w;
+        return { write: async () => { await w.write(new Uint8Array(10)); }, close: () => w.close(), abort: () => w.abort() };
+      } };
+  });
+  await page.evaluate(() => document.querySelector('.notice[data-id="export"]').remove());
+  await page.click('#export-over');
+  await page.click('#export-over-go');
+  text = await overNotice(page);
+  assert(text === 'Fail Saving over PXL_2.jpg did not check out (the file read back differs), so the original was put back. Save a copy instead.×', 'bad write ' + text);
+  assert(Buffer.compare(Buffer.from(await pickedBytes(page)), orig) === 0, 'original back after a bad write');
+  // Opening another photo the usual way drops the handle.
+  await page.click('.sheet-panel[data-tool="export"] [data-cancel]');
+  await load(page, gradient());
+  assert(await page.evaluate(() => window.retouch.app.source === null), 'source dropped');
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
 test('file check: says so plainly when the browser has no file access, or nothing is picked', async () => {
   const { ctx, page } = await newApp({ init: () => { delete window.showOpenFilePicker; } });
   await page.click('#btn-fcheck-empty');

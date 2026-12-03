@@ -2,7 +2,7 @@
 <!--
 retouch: personal photo editor, installed as a PWA. Everything runs on the phone.
 
-APP_VERSION 0.12.2 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
+APP_VERSION 0.13.0 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
 
 Build notes: vendored files and their pinned versions. Never upgrade one silently;
 change the version here in the same commit as the file.
@@ -346,6 +346,9 @@ fieldset:disabled{opacity:.4}
   <button class="icon-btn" id="btn-open" aria-label="Open photo or video" title="Open photo or video">
     <svg viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="1"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-5 4 4 2.5-2.5L20 17"/></svg>
   </button>
+  <button class="icon-btn" id="btn-open-over-top" aria-label="Open to save over" title="Open to save over" hidden>
+    <svg viewBox="0 0 24 24"><path d="M3.5 7.5v10a1 1 0 0 0 1 1h15a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-8l-2-2.5h-5a1 1 0 0 0-1 1z"/><path d="M12 11.5v5M9.5 14l2.5 2.5 2.5-2.5"/></svg>
+  </button>
   <div class="meta">
     <span class="edge" id="top-code"></span>
     <span class="edge" id="dims"></span>
@@ -415,6 +418,7 @@ fieldset:disabled{opacity:.4}
         <button class="btn btn-primary" id="btn-open-empty">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5.5" width="17" height="13" rx="1"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-5 4 4 2.5-2.5L20 17"/></svg>Open photo or video
         </button>
+        <button class="btn" id="btn-open-over" hidden>Open to save over</button>
         <div class="row">
           <button class="btn" id="btn-check-empty">Video check</button>
           <button class="btn" id="btn-fcheck-empty">File check</button>
@@ -714,6 +718,17 @@ fieldset:disabled{opacity:.4}
       <button class="btn" id="export-download" disabled style="flex:1;min-height:54px">Download</button>
       <button class="btn btn-primary" id="export-share" disabled style="flex:1.3;min-height:54px">Share</button>
     </div>
+    <div id="export-over-box" hidden>
+      <button class="btn" id="export-over" style="width:100%;min-height:54px">Save over original</button>
+      <p class="note" id="export-over-note" style="margin:8px 0 0"></p>
+      <div id="export-over-confirm" hidden>
+        <p class="note" id="export-over-ask" style="margin:0 0 10px"></p>
+        <div class="tiles" style="gap:10px">
+          <button class="btn" id="export-over-cancel" style="flex:1;min-height:54px">Cancel</button>
+          <button class="btn btn-primary" id="export-over-go" style="flex:1;min-height:54px">Save over</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div class="sheet-panel" data-tool="trim" hidden>
@@ -1002,7 +1017,7 @@ fieldset:disabled{opacity:.4}
    a. Constants
    ============================================================ */
 
-const APP_VERSION = '0.12.2';
+const APP_VERSION = '0.13.0';
 
 // Working-size ceiling. A Pixel 9 Pro XL default photo is 4080 x 3072 (12.5 MP);
 // anything up to that is edited at full resolution. Bigger images (50 MP mode,
@@ -2242,6 +2257,129 @@ core.meta.exifHasGps = (t) => {
   return false;
 };
 
+/* Save over keeps one thing (Gary, 03/12/26): the date and time the photo was
+   taken. Stripped of everything, a saved-over photo was re-dated by Google Photos to
+   the day of the save (Pixel run, 03/12/26), so it left its place in the timeline.
+   So a saved-over JPEG gets a fresh EXIF block holding only DateTimeOriginal, its
+   time zone (OffsetTimeOriginal) and fraction of a second (SubSecTimeOriginal),
+   copied from the original. No camera, place, Ultra HDR or Content Credentials. */
+core.meta.DATE_TAGS = [0x8769, 0x9003, 0x9011, 0x9291];   // Exif IFD pointer, the three date fields
+// '2026:11:30 15:47:26' becomes '30/11/26 1547 hrs'.
+core.meta.dateLabel = (d) => d.date.slice(8, 10) + '/' + d.date.slice(5, 7) + '/' + d.date.slice(2, 4) + ' ' + d.date.slice(11, 13) + d.date.slice(14, 16) + ' hrs';
+
+// Read a TIFF block's entries: [{ tag, type, count, at }] for the directory at ifd,
+// where at is where the value (or its offset) sits. Reads nothing past the block.
+core.meta.tiffEntries = (t, ifd) => {
+  const le = t[0] === 0x49;
+  const u16 = (o) => (le ? t[o] | (t[o + 1] << 8) : (t[o] << 8) | t[o + 1]);
+  if (ifd + 2 > t.length) return [];
+  const n = u16(ifd), out = [];
+  for (let k = 0; k < n; k++) {
+    const e = ifd + 2 + k * 12;
+    if (e + 12 > t.length) break;
+    out.push({ tag: u16(e), type: u16(e + 2), count: core.meta.u32(t, e + 4, le), at: e + 8 });
+  }
+  return out;
+};
+core.meta.u32 = (t, o, le) => (le ? (t[o] | (t[o + 1] << 8) | (t[o + 2] << 16)) + t[o + 3] * 16777216
+  : t[o] * 16777216 + ((t[o + 1] << 16) | (t[o + 2] << 8) | t[o + 3]));
+// An ASCII value: inline when it fits in 4 bytes, else at the offset given.
+core.meta.tiffText = (t, e) => {
+  const le = t[0] === 0x49;
+  const at = e.count <= 4 ? e.at : core.meta.u32(t, e.at, le);
+  if (e.type !== 2 || at + e.count > t.length) return null;
+  let s = '';
+  for (let i = 0; i < e.count && t[at + i] !== 0; i++) s += String.fromCharCode(t[at + i]);
+  return s;
+};
+
+// The date taken in a JPEG's EXIF: { date, offset, subsec } (offset and subsec may be
+// ''), or null when there is none. Falls back to IFD0's DateTime when the Exif
+// directory has no DateTimeOriginal.
+core.meta.exifDate = (bytes) => {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (core.meta.sniff(b) !== 'jpeg') return null;
+  let tiff = null;
+  try {
+    core.meta.walkJpeg(b, (m, seg) => {
+      if (!tiff && m === 0xE1 && core.meta.ascii(seg, 4, 6) === 'Exif\0\0') tiff = seg.subarray(10);
+      return false;
+    });
+  } catch (e) { return null; }
+  if (!tiff || tiff.length < 8) return null;
+  const le = tiff[0] === 0x49;
+  const ifd0 = core.meta.tiffEntries(tiff, core.meta.u32(tiff, 4, le));
+  const ptr = ifd0.find((e) => e.tag === 0x8769);
+  const sub = ptr ? core.meta.tiffEntries(tiff, core.meta.u32(tiff, ptr.at, le)) : [];
+  const text = (list, tag) => { const e = list.find((x) => x.tag === tag); return e ? core.meta.tiffText(tiff, e) : null; };
+  const date = text(sub, 0x9003) || text(ifd0, 0x0132);
+  if (!date || !/^\d{4}:\d\d:\d\d \d\d:\d\d:\d\d$/.test(date)) return null;
+  const offset = text(sub, 0x9011) || '', subsec = text(sub, 0x9291) || '';
+  return { date, offset: /^[+-]\d\d:\d\d$/.test(offset) ? offset : '', subsec: /^\d{1,9}$/.test(subsec) ? subsec : '' };
+};
+
+// A big-endian TIFF block holding only the date fields: IFD0 with the Exif pointer,
+// then the Exif directory with DateTimeOriginal and, when given, the offset and subsec.
+core.meta.dateTiff = (d) => {
+  const fields = [[0x9003, d.date], [0x9011, d.offset], [0x9291, d.subsec]].filter(([, v]) => v);
+  const exifAt = 8 + 2 + 12 + 4;
+  let dataAt = exifAt + 2 + fields.length * 12 + 4;
+  const t = new Uint8Array(dataAt + fields.reduce((n, [, v]) => n + (v.length + 1 > 4 ? v.length + 1 : 0), 0));
+  const w16 = (o, v) => { t[o] = v >> 8; t[o + 1] = v & 255; };
+  const w32 = (o, v) => { w16(o, v >>> 16); w16(o + 2, v & 0xFFFF); };
+  t.set([0x4D, 0x4D, 0, 42]); w32(4, 8);
+  w16(8, 1); w16(10, 0x8769); w16(12, 4); w32(14, 1); w32(18, exifAt); w32(22, 0);
+  w16(exifAt, fields.length);
+  fields.forEach(([tag, v], k) => {
+    const e = exifAt + 2 + k * 12, n = v.length + 1;
+    w16(e, tag); w16(e + 2, 2); w32(e + 4, n);
+    const at = n > 4 ? dataAt : e + 8;
+    for (let i = 0; i < v.length; i++) t[at + i] = v.charCodeAt(i);
+    if (n > 4) { w32(e + 8, dataAt); dataAt += n; }
+  });
+  w32(exifAt + 2 + fields.length * 12, 0);
+  return t;
+};
+
+// Put an EXIF block into a clean JPEG, after its JFIF header (or straight after SOI).
+core.meta.withExif = (jpeg, tiff) => {
+  const b = jpeg instanceof Uint8Array ? jpeg : new Uint8Array(jpeg);
+  const body = core.meta.concat([Uint8Array.from([0x45, 0x78, 0x69, 0x66, 0, 0]), tiff]);
+  const seg = core.meta.concat([Uint8Array.from([0xFF, 0xE1, (body.length + 2) >> 8, (body.length + 2) & 255]), body]);
+  const at = b[2] === 0xFF && b[3] === 0xE0 ? 4 + ((b[4] << 8) | b[5]) : 2;
+  return core.meta.concat([b.subarray(0, at), seg, b.subarray(at)]);
+};
+
+// The tags in a JPEG's EXIF block, IFD0 and the Exif directory, for checking that a
+// save over holds nothing but the date.
+core.meta.exifTags = (bytes) => {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const tags = [];
+  if (core.meta.sniff(b) !== 'jpeg') return tags;
+  core.meta.walkJpeg(b, (m, seg) => {
+    if (m === 0xE1 && core.meta.ascii(seg, 4, 6) === 'Exif\0\0') {
+      const t = seg.subarray(10), le = t[0] === 0x49;
+      const ifd0 = core.meta.tiffEntries(t, core.meta.u32(t, 4, le));
+      for (const e of ifd0) tags.push(e.tag);
+      const ptr = ifd0.find((e) => e.tag === 0x8769);
+      if (ptr) for (const e of core.meta.tiffEntries(t, core.meta.u32(t, ptr.at, le))) tags.push(e.tag);
+    }
+    return false;
+  });
+  return tags;
+};
+
+// The bytes a save over writes: the clean export, plus the original's date taken
+// when both are JPEGs. Throws if anything but the date would go in.
+core.meta.saveOverBytes = (clean, original) => {
+  const d = core.meta.sniff(clean) === 'jpeg' ? core.meta.exifDate(original) : null;
+  const out = d ? core.meta.withExif(clean, core.meta.dateTiff(d)) : clean;
+  const found = core.meta.find(out);
+  const extra = core.meta.exifTags(out).filter((tag) => !core.meta.DATE_TAGS.includes(tag));
+  if (found.some((f) => f !== 'EXIF') || (found.length && !d) || extra.length) throw new Error('More than the date would be kept: ' + found.concat(extra.map(String)).join(', '));
+  return { bytes: out, date: d };
+};
+
 /* Edit history. stack[0] is the original and is never released. Each pixel
    operation pushes a new bitmap. Each step also carries the text boxes as they
    stood after it; a text-only step reuses the bitmap of the step before it, so
@@ -3251,6 +3389,8 @@ const app = {
   preview: null,       // { src, w, h, texts } a tool's live preview, drawn instead of the current image
   holding: false,      // the before / after button is held down
   busyCount: 0,
+  source: null,        // { handle, bytes, name, type, kind, scaled, date } a photo opened to save over (openToSaveOver)
+  openScaled: false,   // the last photo opened was scaled down to the working limit
 };
 
 /* ---------- Small helpers ---------- */
@@ -3642,7 +3782,7 @@ const RAW_EXT = /\.(dng|cr2|cr3|nef|arw|orf|rw2|raf|srw|pef|raw)$/i;
 
 async function openFile(file) {
   if (!file) return false;
-  if (core.video.isVideoFile(file.name, file.type)) return openVideo(file);
+  if (core.video.isVideoFile(file.name, file.type)) { app.source = null; return openVideo(file); }
   if (app.tool) closeTool();
   if (RAW_EXT.test(file.name || '')) {
     notify('RAW files are not supported. Open a JPEG, PNG, WebP or AVIF photo, or an MP4, MOV or WebM video, instead.', 'fail', { sticky: true, id: 'open' });
@@ -3661,6 +3801,7 @@ async function openFile(file) {
       return false;
     }
     const fit = core.fitWithin(bmp.width, bmp.height, MAX_WORKING_PIXELS);
+    app.openScaled = fit.scaled;
     if (fit.scaled) {
       const small = await createImageBitmap(bmp, { resizeWidth: fit.w, resizeHeight: fit.h, resizeQuality: 'high' });
       notify('Scaled down from ' + fmtDims(bmp.width, bmp.height) + ' (' + fmtMP(bmp.width, bmp.height) + ') to ' +
@@ -3675,6 +3816,7 @@ async function openFile(file) {
     if (app.edits) app.edits.dispose();
     app.edits = new EditHistory(bmp, HISTORY_DEPTH);
     app.fileName = file.name || 'photo';
+    app.source = null;   // set again by openToSaveOver when the photo came with a writable handle
     afterHistoryChange();
     return true;
   } finally { busy(false); }
@@ -3705,6 +3847,70 @@ $('#file').addEventListener('change', (e) => {
 const pickFile = () => $('#file').click();
 $('#btn-open').addEventListener('click', pickFile);
 $('#btn-open-empty').addEventListener('click', pickFile);
+
+/* Open to save over (v0.13.0, Gary 03/12/26): Chrome's Files picker hands back a
+   handle retouch may write to, which the photo picker and the share sheet never do.
+   The photo's own bytes are kept in memory as app.source, for the date taken and for
+   Undo. The main Open button stays on the photo picker, which sorts by date taken. */
+async function openToSaveOver() {
+  let fh;
+  try {
+    [fh] = await window.showOpenFilePicker({ multiple: false, types: [{ description: 'Photos', accept: { 'image/*': ['.jpg', '.jpeg', '.png', '.webp'] } }] });
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    notify('Could not open the Files picker: ' + shortError(err), 'fail', { id: 'open' });
+    return;
+  }
+  let f, bytes;
+  try {
+    f = await fh.getFile();
+    bytes = new Uint8Array(await f.arrayBuffer());
+  } catch (err) {
+    notify('Could not read ' + (fh.name || 'the photo') + ': ' + shortError(err), 'fail', { id: 'open' });
+    return;
+  }
+  if (!(await openFile(f)) || !app.edits) return;
+  app.source = { handle: fh, bytes, name: f.name, type: f.type, kind: core.meta.sniff(bytes), scaled: app.openScaled, date: core.meta.exifDate(bytes) };
+}
+for (const b of [$('#btn-open-over'), $('#btn-open-over-top')]) {
+  b.hidden = typeof window.showOpenFilePicker !== 'function';
+  b.addEventListener('click', openToSaveOver);
+}
+
+// Write bytes over a file and read them back. { ok } or { ok: false, why }.
+async function writeChecked(fh, bytes) {
+  let w = null;
+  try {
+    w = await fh.createWritable();
+    await w.write(bytes);
+    await w.close();
+  } catch (err) {
+    if (w) { try { await w.abort(); } catch (e) { /* already closed */ } }
+    return { ok: false, why: 'the write failed: ' + shortError(err) };
+  }
+  try {
+    const back = new Uint8Array(await (await fh.getFile()).arrayBuffer());
+    return core.files.sameBytes(bytes, back) ? { ok: true } : { ok: false, why: 'the file read back differs' };
+  } catch (err) {
+    return { ok: false, why: 'could not read it back: ' + shortError(err) };
+  }
+}
+function downloadBytes(bytes, name, type) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: type || 'application/octet-stream' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+// Undo a save over: the original bytes, held since the open, go back over the file.
+async function saveOverUndo(src) {
+  busy(true);
+  try {
+    const r = await writeChecked(src.handle, src.bytes);
+    notify(r.ok ? 'Put ' + src.name + ' back as it was, byte for byte.' : 'Could not put ' + src.name + ' back (' + r.why + '). Tap Save original to keep it.',
+      r.ok ? 'pass' : 'fail', { id: 'export', sticky: !r.ok, action: r.ok ? null : { label: 'Save original', fn: () => downloadBytes(src.bytes, src.name, src.type) } });
+  } finally { busy(false); }
+}
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   e.preventDefault();
@@ -5002,6 +5208,72 @@ tools.export = {
     $('#export-share').hidden = !navigator.share;
     this.sync();
   },
+  // Why Save over cannot run for this photo, or '' when it can.
+  overBlock() {
+    const src = app.source;
+    if (!FORMATS[src.kind]) return 'retouch cannot write this file\'s format. Save a copy instead.';
+    if (src.scaled) return 'This photo was opened scaled down to the working limit, so saving over would shrink it. Save a copy instead.';
+    if (this.s.alpha && src.kind === 'jpeg') return 'This edit has transparent areas, which a JPEG cannot hold. Save a copy as PNG instead.';
+    return '';
+  },
+  overSync() {
+    const src = app.source;
+    $('#export-over-box').hidden = !src;
+    $('#export-over-confirm').hidden = true;
+    $('#export-over').hidden = false;
+    $('#export-over-note').hidden = false;
+    if (!src) return;
+    const why = this.overBlock();
+    $('#export-over').disabled = !!why;
+    $('#export-over-note').textContent = why || 'Writes over ' + src.name + ' as ' + FORMATS[src.kind].label + (src.kind === 'png' ? '' : ' at ' + this.s.quality) + '. '
+      + (src.date && src.kind === 'jpeg' ? 'Keeps its date taken, ' + core.meta.dateLabel(src.date) + '; strips everything else.' : 'It has no date taken to keep, so everything is stripped.');
+  },
+  overAsk() {
+    const src = app.source; if (!src || this.overBlock()) return;
+    $('#export-over').hidden = true;
+    $('#export-over-note').hidden = true;
+    $('#export-over-ask').textContent = 'Replace ' + src.name + ' on this phone? '
+      + (src.date && src.kind === 'jpeg' ? 'Its date taken stays; its camera details, place and Ultra HDR go. ' : 'All its details go. ')
+      + 'Google Photos cannot undo this. retouch can, while it stays open.';
+    $('#export-over-confirm').hidden = false;
+  },
+  async overGo() {
+    const src = app.source; if (!src || this.overBlock()) return;
+    $('#export-over-confirm').hidden = true;
+    $('#export-over').hidden = false;
+    $('#export-over-note').hidden = false;
+    $('#export-over').disabled = true;
+    // Asked first, while the tap still counts: Chrome lets a page ask only straight after one.
+    let perm;
+    try { perm = await src.handle.requestPermission({ mode: 'readwrite' }); } catch (err) { perm = shortError(err); }
+    if (perm !== 'granted') {
+      notify('Chrome did not allow writing to ' + src.name + (perm === 'denied' ? '' : ' (' + perm + ')') + '. Nothing was changed.', 'fail', { id: 'export', sticky: true });
+      this.overSync();
+      return;
+    }
+    busy(true);
+    try {
+      const clean = await encodeImage(app.edits.current, src.kind, this.s.quality / 100, 'over', app.edits.texts);
+      const out = core.meta.saveOverBytes(clean.bytes, src.bytes);
+      const res = await writeChecked(src.handle, out.bytes);
+      if (res.ok) {
+        const c = app.edits.current;
+        notify('Saved over ' + src.name + ', ' + fmtDims(c.width, c.height) + ', ' + fmtBytes(out.bytes.length) + '. '
+          + (out.date ? 'Kept its date taken, ' + core.meta.dateLabel(out.date) + '; stripped everything else.' : 'Stripped everything.'),
+          'pass', { id: 'export', sticky: true, action: { label: 'Undo', fn: () => saveOverUndo(src) } });
+      } else {
+        const back = await writeChecked(src.handle, src.bytes);
+        notify(back.ok ? 'Saving over ' + src.name + ' did not check out (' + res.why + '), so the original was put back. Save a copy instead.'
+          : 'Saving over ' + src.name + ' failed (' + res.why + ') and the original could not be put back (' + back.why + '). Tap Save original to keep it.',
+          'fail', { id: 'export', sticky: true, action: back.ok ? null : { label: 'Save original', fn: () => downloadBytes(src.bytes, src.name, src.type) } });
+      }
+    } catch (err) {
+      notify('Could not save over ' + src.name + ': ' + err.message + '. Nothing was changed.', 'fail', { id: 'export', sticky: true });
+    } finally {
+      busy(false);
+      if (app.tool === this) this.overSync();
+    }
+  },
   sync() {
     setPressed($$('[data-format]'), (b) => b.dataset.format === this.s.format);
     $('#export-quality-row').hidden = this.s.format === 'png';
@@ -5009,6 +5281,7 @@ tools.export = {
     $('#export-quality-out').textContent = String(this.s.quality);
     const c = app.edits.current;
     $('#export-dims').textContent = fmtDims(c.width, c.height);
+    this.overSync();
     this.encode();
   },
   async encode() {
@@ -5072,6 +5345,9 @@ $('#export-quality').addEventListener('change', (e) => { tools.export.s.quality 
 $('#export-quality').addEventListener('input', (e) => { $('#export-quality-out').textContent = e.target.value; });
 $('#export-download').addEventListener('click', () => tools.export.download());
 $('#export-share').addEventListener('click', () => tools.export.share());
+$('#export-over').addEventListener('click', () => tools.export.overAsk());
+$('#export-over-cancel').addEventListener('click', () => tools.export.overSync());
+$('#export-over-go').addEventListener('click', () => tools.export.overGo());
 $('#btn-export').addEventListener('click', () => openTool(app.video ? 'vexport' : 'export'));
 
 /* ---------- Video ---------- */
