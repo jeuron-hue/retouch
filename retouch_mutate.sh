@@ -126,6 +126,15 @@ files: a longer file passes ||| if (a.length !== b.length) return false; ||| if 
 files: first byte not compared ||| for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; ||| for (let i = 1; i < a.length; i++) if (a[i] !== b[i]) return false;
 files: report drops the verdict ||| if (s) lines.push(s.verdict.toUpperCase() + ' ' + c.label + ': ' + s.text); ||| if (s) lines.push(c.label + ': ' + s.text);
 files: Put back row missing ||| { id: 'back', label: 'Put back', optional: true }, ||| // Put back row removed
+save over: offset not read ||| const offset = text(sub, 0x9011) || '', subsec = text(sub, 0x9291) || ''; ||| const offset = '', subsec = text(sub, 0x9291) || '';
+save over: no DateTime fallback ||| const date = text(sub, 0x9003) || text(ifd0, 0x0132); ||| const date = text(sub, 0x9003);
+save over: any date shape accepted ||| if (!date || !/^\d{4}:\d\d:\d\d \d\d:\d\d:\d\d$/.test(date)) return null; ||| if (!date) return null;
+save over: long text read inline ||| const at = e.count <= 4 ? e.at : core.meta.u32(t, e.at, le); ||| const at = e.count <= 3 ? e.at : core.meta.u32(t, e.at, le);
+save over: EXIF before JFIF ||| const at = b[2] === 0xFF && b[3] === 0xE0 ? 4 + ((b[4] << 8) | b[5]) : 2; ||| const at = 2;
+save over: extra tags let through ||| const extra = core.meta.exifTags(out).filter((tag) => !core.meta.DATE_TAGS.includes(tag)); ||| const extra = [];
+save over: other metadata let through ||| if (found.some((f) => f !== 'EXIF') || (found.length && !d) || extra.length) ||| if ((found.length && !d) || extra.length)
+save over: date kept on PNG ||| const d = core.meta.sniff(clean) === 'jpeg' ? core.meta.exifDate(original) : null; ||| const d = core.meta.exifDate(original);
+save over: label day and month swapped ||| core.meta.dateLabel = (d) => d.date.slice(8, 10) + '/' + d.date.slice(5, 7) ||| core.meta.dateLabel = (d) => d.date.slice(5, 7) + '/' + d.date.slice(8, 10)
 box: border divided by the full window ||| a[o + x] = s / (Math.min(w - 1, x + r) - Math.max(0, x - r) + 1); ||| a[o + x] = s / (2 * r + 1);
 box: row sum starts one short ||| for (let x = 0; x < Math.min(r, w); x++) s += line[x]; ||| for (let x = 0; x < Math.min(r, w) - 1; x++) s += line[x];
 box: column pass subtracts a blurred row ||| sum[x] -= ring[slot + x];   // row y - r - 1 ||| sum[x] -= a[(y - r - 1) * w + x];   // row y - r - 1

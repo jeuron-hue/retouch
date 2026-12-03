@@ -12,7 +12,7 @@ Open it at jeuron-hue.github.io/retouch, then use Chrome's menu, "Add to home sc
 - Background removal and skin smoothing run Google's MediaPipe (version 0.10.35) on the phone, in WebAssembly, with its selfie multiclass model and, for objects, its tap-to-select (MagicTouch) model. All of it is stored in this repository (Apache License 2.0; the licence text is in vendor/mediapipe/). Newer MediaPipe releases (1.0 onwards) carry code that sends usage logs to Google, so retouch stays on 0.10.35, and a test fails if logging code ever appears in the vendored files.
 - The first visit downloads about 34 MB extra for the models and their runtime. App updates do not download it again; only a new MediaPipe version would.
 - Video is read and written with Mediabunny (version 1.61.6, Mozilla Public License 2.0; the licence text is in vendor/mediabunny/, and its source is in the npm package and the Vanilagy/mediabunny repository on GitHub). It is stored in this repository too. It contains readers for web addresses and streaming playlists; retouch never uses them, a test makes sure, and the page's Content-Security-Policy would block them anyway.
-- Exports are re-encoded and stripped of EXIF, XMP, IPTC, GPS and text chunks, then checked again before they are saved or shared.
+- Exports are re-encoded and stripped of EXIF, XMP, IPTC, GPS and text chunks, then checked again before they are saved or shared. The one exception is Save over original, which keeps the photo's date and time taken and nothing else.
 - Video exports are new MP4 files that carry only the picture and the sound: no location, no camera make or model, no XMP, and every date in the file set to zero. The file is checked again before it is saved or shared.
 
 ## What it does
@@ -30,6 +30,7 @@ Open it at jeuron-hue.github.io/retouch, then use Chrome's menu, "Add to home sc
 - Undo and redo (the last 10 steps; the original is always kept). Hold the half-circle button to compare with before.
 - Dark only, in a darkroom style: a neutral near-black surround so colour and skin tones are judged fairly, and one amber accent. Interface fonts are Barlow Semi Condensed and IBM Plex Mono.
 - Export as JPEG, PNG or WebP. Share straight to another app (Instagram) or download. Anything with transparent areas exports as PNG.
+- Save over original: open a photo with Open to save over (the Files picker, the only one that lets retouch write back), edit it, and Export offers Save over original beside Share and Download. After a confirm step it writes the edit over the photo in the same format, keeping only the date and time it was taken (so Google Photos keeps it in its place) and stripping everything else: camera details, place, Ultra HDR and Content Credentials go. It reads the file back to check it; if it does not match, the original goes back by itself. Undo puts the original back while retouch stays open; Google Photos cannot undo it. Not offered for a photo opened scaled down, or for a JPEG edit with transparent areas.
 
 ### Video
 
