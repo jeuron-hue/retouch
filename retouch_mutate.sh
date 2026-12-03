@@ -357,6 +357,39 @@ video: fit-in crops instead ||| const k = Math.min(r.w / w, r.h / h); ||| const 
 video: fit-in leaves a hairline ||| if (bw >= r.w - 1) bw = r.w; ||| if (bw >= r.w) bw = r.w;
 video: fit-in not centred ||| x: r.x + Math.floor((r.w - bw) / 2) ||| x: r.x
 video: fit-in forgets the place's top ||| y: r.y + Math.floor((r.h - bh) / 2) ||| y: Math.floor((r.h - bh) / 2)
+adjust: linear table uses the wrong power ||| Math.pow((c + 0.055) / 1.055, 2.4); } ||| Math.pow((c + 0.055) / 1.055, 2.2); }
+adjust: back to sRGB without interpolating ||| return L[i] + (t - i) * (L[i + 1] - L[i]); ||| return L[i];
+adjust: exposure ignored ||| const ev = Math.pow(2, o.exposure || 0); ||| const ev = 1;
+adjust: exposure in half stops ||| const ev = Math.pow(2, o.exposure || 0); ||| const ev = Math.pow(2, (o.exposure || 0) / 2);
+adjust: no roll-off, white clips ||| if (k <= 1 || y <= t) return y; ||| return Math.min(1, y);
+adjust: knee too low ||| core.ADJ_KNEE = 0.5; ||| core.ADJ_KNEE = 0.25;
+adjust: roll-off misses white ||| return t + u / (1 + u * (U - S) / (S * U)); ||| return t + u / (1 + u * (U - S) / U);
+adjust: warmth changes the brightness ||| const kr = ev * wr / norm, kg = ev / norm, kb = ev * wb / norm; ||| const kr = ev * wr, kg = ev, kb = ev * wb;
+adjust: warmth turns blue up ||| const wr = Math.pow(2, t), wb = Math.pow(2, -t), ||| const wr = Math.pow(2, -t), wb = Math.pow(2, t),
+adjust: warmth too strong ||| core.ADJ_WARM_STOPS = 0.35; ||| core.ADJ_WARM_STOPS = 0.5;
+adjust: contrast curve the wrong way ||| core.adjCurve = (p, c) => p - 2 * c ||| core.adjCurve = (p, c) => p + 2 * c
+adjust: contrast too strong ||| core.ADJ_CONTRAST = 0.5; ||| core.ADJ_CONTRAST = 0.8;
+adjust: contrast skipped on blue ||| tb[at] = c ? core.adjCurve(q[2], c) : q[2]; ||| tb[at] = q[2];
+adjust: saturation measured on red alone ||| const Y = 0.2126 * pr + 0.7152 * pg + 0.0722 * pb; ||| const Y = pr;
+adjust: saturation doubled ||| s = 1 + (o.saturation || 0) / 100; ||| s = 1 + (o.saturation || 0) / 50;
+adjust: clear pixels changed ||| if (!d[i + 3]) continue; ||| if (d[i + 3] < 0) continue;
+adjust: shadows ignored ||| const sh = (o.shadows || 0) / 100 ||| const sh = 0 * (o.shadows || 0) / 100
+adjust: shadows reach too high ||| core.ADJ_SHADOW_TOP = 0.65; ||| core.ADJ_SHADOW_TOP = 0.9;
+adjust: highlights reach too low ||| core.ADJ_HIGHLIGHT_FROM = 0.35; ||| core.ADJ_HIGHLIGHT_FROM = 0.1;
+adjust: tone stops halved ||| core.ADJ_TONE_STOPS = 1.5; ||| core.ADJ_TONE_STOPS = 0.75;
+adjust: highlights act where shadows do ||| hi * core.smoothstep(core.ADJ_HIGHLIGHT_FROM, 1, base)) : 1; ||| hi * (1 - core.smoothstep(0, core.ADJ_SHADOW_TOP, base))) : 1;
+adjust: area light from the pixel alone ||| at = 256 * Math.round(Math.min(1, Math.max(0, ga * light + gb)) ||| at = 256 * Math.round(Math.min(1, Math.max(0, light))
+adjust: area light ignores the full-size pixel ||| ga * light + gb ||| ga * 0.5 + gb
+adjust: area light read from the band's own rows ||| (y + y0 + 0.5) * g.h / H - 0.5 ||| (y + 0.5) * g.h / H - 0.5
+adjust: area light window too small ||| core.ADJ_BASE_R = 24; ||| core.ADJ_BASE_R = 2;
+adjust: area light blurs across edges ||| core.ADJ_BASE_EPS = 0.02; ||| core.ADJ_BASE_EPS = 0.5;
+adjust: area light copy too small ||| core.ADJ_BASE_LONG = 1024; ||| core.ADJ_BASE_LONG = 256;
+adjust: neutral check misses a slider ||| Object.keys(core.ADJ_NEUTRAL).every((k) => !o[k]) ||| ['exposure', 'contrast'].every((k) => !o[k])
+adjust: tone check misses highlights ||| core.adjTone = (o) => !!(o.shadows || o.highlights); ||| core.adjTone = (o) => !!o.shadows;
+adjust: bands overlap ||| for (let y0 = 0; y0 < H; y0 += core.ADJ_BAND) ||| for (let y0 = 0; y0 < H; y0 += core.ADJ_BAND - 1)
+adjust: smoothstep is a straight ramp ||| return (3 - 2 * t) * t * t; }; ||| return t; };
+adjust: area light is the plain mean of the bytes ||| L[i] = core.toSrgb(0.2126 * T[d[4 * i]] + 0.7152 * T[d[4 * i + 1]] + 0.0722 * T[d[4 * i + 2]]); ||| L[i] = (d[4 * i] + d[4 * i + 1] + d[4 * i + 2]) / 765;
+adjust: tone gain tabled too coarsely ||| core.ADJ_TONE_STEPS = 512; ||| core.ADJ_TONE_STEPS = 16;
 report: small window line misworded ||| if (env.small) lines.push('Small window: ' + env.small); ||| if (env.small) lines.push('Small window ' + env.small);
 EOF
 )

@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Each entry gives the version, the date and time it was released (Singapore time, 24-hour) and what changed. Why each change was made, and what Gary's runs on the Pixel showed, is in CLAUDE.md.
 
+## v0.14.0, 03/12/26 1320 hrs
+- Adjust, a new photo tool for light and colour: Exposure, Contrast, Highlights, Shadows, Warmth and Saturation sliders, shown on the photo as you slide. Highlights and Shadows go by the light of the area round each pixel, so detail keeps its contrast and edges get no halo. Tap a slider's name to set it back to 0.
+- Notes: the v0.13.0 Save over run on the Pixel is recorded.
+
 ## v0.13.0, 03/12/26 1001 hrs
 - Save over original: open a photo with Open to save over (the Files picker), and Export can write the edit over it after a confirm step, keeping only its date and time taken. It checks the file afterwards and puts the original back by itself if the check fails; Undo puts it back while retouch stays open.
 - Notes: the stripped-save run on the Pixel and the Files sort order are recorded.
