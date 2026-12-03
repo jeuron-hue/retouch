@@ -2,7 +2,7 @@
 <!--
 retouch: personal photo editor, installed as a PWA. Everything runs on the phone.
 
-APP_VERSION 0.13.0 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
+APP_VERSION 0.14.0 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
 
 Build notes: vendored files and their pinned versions. Never upgrade one silently;
 change the version here in the same commit as the file.
@@ -60,7 +60,8 @@ How the file is laid out:
      a. Constants (working-size ceiling, history depth, ratios).
      b. CORE: pure image functions (geometry, crop, resize, add canvas,
         text layout and drawing, background mask refinement, brush and
-        cut-out, skin smoothing, spot healing and inpainting, metadata strip, edit history),
+        cut-out, skin smoothing, light and colour (exposure, contrast, highlights,
+        shadows, warmth, saturation), spot healing and inpainting, metadata strip, edit history),
         and for video: which packets a trim copies, clip facts, cut and join (when
         clips can be copied together, splits, the frame grid and sound placement
         for a join, resampling), size and canvas (the frame, rates to drop to,
@@ -68,7 +69,7 @@ How the file is laid out:
         steadied from frame to frame), video edit history, MP4 dates and
         metadata, the video check list. Tests and the mutation runner target
         this block. MediaPipe and Mediabunny sit outside it, in the app.
-     c. App: view (zoom, pan), tools, open, export, video (check, player, trim,
+     c. App: view (zoom, pan), tools (Adjust among them), open, export, video (check, player, trim,
         cut and join, size, canvas, skin smoothing with its filter on the
         graphics chip (WebGL2), sound, export by copy or H.264 re-encode),
         service worker.
@@ -165,7 +166,8 @@ body[data-tool="spot"] .strip [data-for="spot"],body[data-tool="trim"] .strip [d
 body[data-tool="sound"] .strip [data-for="sound"],body[data-tool="vexport"] .strip [data-for="vexport"],
 body[data-tool="vcheck"] .strip [data-for="vcheck"],body[data-tool="cut"] .strip [data-for="cut"],
 body[data-tool="vsize"] .strip [data-for="vsize"],body[data-tool="vpad"] .strip [data-for="vpad"],
-body[data-tool="vskin"] .strip [data-for="vskin"],body[data-tool="fcheck"] .strip [data-for="fcheck"]{display:inline}
+body[data-tool="vskin"] .strip [data-for="vskin"],body[data-tool="fcheck"] .strip [data-for="fcheck"],
+body[data-tool="adjust"] .strip [data-for="adjust"]{display:inline}
 
 /* Stage: the photo fills everything between the bars. */
 #stage{position:relative;flex:1 1 auto;min-height:0;overflow:hidden;touch-action:none;background:var(--stage)}
@@ -268,7 +270,7 @@ body[data-mode="video"] .tool[data-mode="photo"],body:not([data-mode="video"]) .
 .empty-actions .row .btn{flex:1}
 body[data-empty] .topbar,body[data-empty] .toolbar{display:none}
 
-/* Tool bar: film edge on top, seven tools. */
+/* Tool bar: film edge on top, eight photo tools or seven video ones. */
 .toolbar{flex:0 0 auto;background:var(--chrome);border-top:1px solid var(--line);padding:0 4px max(8px,env(safe-area-inset-bottom))}
 .toolbar .sprockets{margin:0 2px;height:12px}
 .toolbar .tools{display:flex}
@@ -288,6 +290,10 @@ body[data-empty] .topbar,body[data-empty] .toolbar{display:none}
 .scroller::-webkit-scrollbar{display:none}
 .readout{font-family:var(--font-mono);font-variant-ligatures:none;font-variant-numeric:tabular-nums;font-size:13px;color:var(--amber);min-width:56px;text-align:right;white-space:nowrap}
 .warn{margin:0;font-size:13px;line-height:18px;color:var(--watch)}
+/* Adjust: longer names, each one a tap target that sets its slider back to 0. */
+.sheet-panel[data-tool="adjust"] .row > label{flex-basis:96px;min-height:var(--tap);display:flex;align-items:center;cursor:pointer}
+.sheet-panel[data-tool="adjust"] .row > label[data-changed]{color:var(--ink)}
+.sheet-panel[data-tool="adjust"] .readout{min-width:68px}
 .warn:empty{display:none}
 
 /* Sliders: hairline track, amber thumb. */
@@ -378,6 +384,7 @@ fieldset:disabled{opacity:.4}
   <span class="edge status" id="vexport-out" data-for="vexport"></span>
   <span class="edge status" id="vcheck-out" data-for="vcheck"></span>
   <span class="edge status" id="fcheck-out" data-for="fcheck"></span>
+  <span class="edge status" id="adjust-out" data-for="adjust"></span>
 </div>
 
 <main id="stage">
@@ -690,6 +697,46 @@ fieldset:disabled{opacity:.4}
     </div>
   </div>
 
+  <div class="sheet-panel" data-tool="adjust" hidden>
+    <div class="sheet-head">
+      <button class="icon-btn" data-cancel aria-label="Cancel"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <span class="gap"></span>
+      <h2>Adjust</h2>
+      <button class="icon-btn hold" data-hold aria-label="Hold to see before" title="Hold to see before"><svg viewBox="0 0 24 24"><circle class="ring" cx="12" cy="12" r="8.5"/><path class="half" d="M12 3.5 A8.5 8.5 0 0 0 12 20.5 Z"/></svg><span class="hold-label">Hold</span></button>
+      <button class="apply" data-apply aria-label="Apply"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+    </div>
+    <div class="row">
+      <label for="adj-exposure" data-adj-reset="exposure">Exposure</label>
+      <input type="range" id="adj-exposure" data-adj="exposure" min="-2" max="2" step="0.05" value="0">
+      <span class="readout" id="adj-exposure-out">0.00 EV</span>
+    </div>
+    <div class="row">
+      <label for="adj-contrast" data-adj-reset="contrast">Contrast</label>
+      <input type="range" id="adj-contrast" data-adj="contrast" min="-100" max="100" step="1" value="0">
+      <span class="readout" id="adj-contrast-out">0</span>
+    </div>
+    <div class="row">
+      <label for="adj-highlights" data-adj-reset="highlights">Highlights</label>
+      <input type="range" id="adj-highlights" data-adj="highlights" min="-100" max="100" step="1" value="0">
+      <span class="readout" id="adj-highlights-out">0</span>
+    </div>
+    <div class="row">
+      <label for="adj-shadows" data-adj-reset="shadows">Shadows</label>
+      <input type="range" id="adj-shadows" data-adj="shadows" min="-100" max="100" step="1" value="0">
+      <span class="readout" id="adj-shadows-out">0</span>
+    </div>
+    <div class="row">
+      <label for="adj-warmth" data-adj-reset="warmth">Warmth</label>
+      <input type="range" id="adj-warmth" data-adj="warmth" min="-100" max="100" step="1" value="0">
+      <span class="readout" id="adj-warmth-out">0</span>
+    </div>
+    <div class="row">
+      <label for="adj-saturation" data-adj-reset="saturation">Saturation</label>
+      <input type="range" id="adj-saturation" data-adj="saturation" min="-100" max="100" step="1" value="0">
+      <span class="readout" id="adj-saturation-out">0</span>
+    </div>
+  </div>
+
   <div class="sheet-panel" data-tool="export" hidden>
     <div class="sheet-head">
       <button class="icon-btn" data-cancel aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
@@ -983,6 +1030,9 @@ fieldset:disabled{opacity:.4}
     <button class="tool" data-mode="photo" data-open-tool="spot" disabled>
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4"/></svg>Spot
     </button>
+    <button class="tool" data-mode="photo" data-open-tool="adjust" disabled>
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 7.5a4.5 4.5 0 0 1 0 9z" fill="currentColor"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg>Adjust
+    </button>
     <button class="tool" data-mode="video" data-open-tool="trim" disabled>
       <svg viewBox="0 0 24 24"><rect x="3.5" y="7.5" width="17" height="9" rx="1"/><path d="M8 4.5v15M16 4.5v15"/></svg>Trim
     </button>
@@ -1017,7 +1067,7 @@ fieldset:disabled{opacity:.4}
    a. Constants
    ============================================================ */
 
-const APP_VERSION = '0.13.0';
+const APP_VERSION = '0.14.0';
 
 // Working-size ceiling. A Pixel 9 Pro XL default photo is 4080 x 3072 (12.5 MP);
 // anything up to that is edited at full resolution. Bigger images (50 MP mode,
@@ -1997,7 +2047,9 @@ core.skinProb = (body, face) => {
 };
 
 // Edge-preserving smoothing of one channel (0 to 1), the channel as its own guide.
-core.selfGuided = (I, w, h, r, eps) => {
+// The coefficients alone: the smoothed channel is a I + b at every pixel. The Adjust
+// tool works them out on a small copy and lays them over the full-size photo.
+core.selfGuidedCoeffs = (I, w, h, r, eps) => {
   const n = w * h;
   const mI = core.boxMean(Float32Array.from(I), w, h, r);
   const m2 = new Float32Array(n);
@@ -2009,6 +2061,11 @@ core.selfGuided = (I, w, h, r, eps) => {
     m2[i] = a; mI[i] = mI[i] - a * mI[i];
   }
   core.boxMean(m2, w, h, r); core.boxMean(mI, w, h, r);
+  return { a: m2, b: mI };
+};
+core.selfGuided = (I, w, h, r, eps) => {
+  const n = w * h;
+  const { a: m2, b: mI } = core.selfGuidedCoeffs(I, w, h, r, eps);
   const out = new Float32Array(n);
   for (let i = 0; i < n; i++) out[i] = m2[i] * I[i] + mI[i];
   return out;
@@ -2084,6 +2141,170 @@ core.renderSmooth = (src, a, W, H, o) => {
   }
   // Written back only after every tile has read the original pixels around it.
   for (const { img, t, r } of done) ctx.putImageData(img, r.x0, r.y0, t.x0 - r.x0, t.y0 - r.y0, t.x1 - t.x0, t.y1 - t.y0);
+  return out;
+};
+
+/* Light and colour (the Adjust tool). Exposure, shadows, highlights and warmth
+   multiply the light itself (linear values), as more or less light on the scene
+   would, so hues stay put. Contrast and saturation then work on the values as
+   seen (sRGB), the way the eye judges them. Shadows and highlights follow the
+   light of the area round each pixel, not the pixel itself: an edge-aware base
+   (a guided filter on a small copy), so fine detail and skin texture keep their
+   own contrast and a bright edge does not grow a halo. */
+core.ADJ_NEUTRAL = { exposure: 0, contrast: 0, highlights: 0, shadows: 0, warmth: 0, saturation: 0 };
+core.ADJ_TONE_STOPS = 1.5;      // shadows or highlights at 100 move their area by this many stops
+core.ADJ_SHADOW_TOP = 0.65;     // shadows act on areas darker than this (as seen, 0 to 1), fading out towards it
+core.ADJ_HIGHLIGHT_FROM = 0.35; // highlights act on areas brighter than this, growing towards white
+core.ADJ_WARM_STOPS = 0.35;     // warmth 100: red up and blue down by this many stops, brightness of grey kept
+core.ADJ_CONTRAST = 0.5;        // contrast 100: slope 1.5 at mid grey and 0 at black and white; -100: 0.5 and 2
+core.ADJ_BASE_LONG = 1024;      // the area light is worked out on a copy this long
+core.ADJ_BASE_R = 24;           // with a window of this radius on that copy (about 2 % of the long edge)
+core.ADJ_BASE_EPS = 0.02;       // an edge with more contrast than this (as a variance) keeps its two sides apart
+core.ADJ_BAND = 256;            // the full-size photo is adjusted this many rows at a time
+core.ADJ_TONE_STEPS = 512;      // the gain from the area light is tabled at this many steps of it
+
+core.adjNeutral = (o) => Object.keys(core.ADJ_NEUTRAL).every((k) => !o[k]);
+core.adjTone = (o) => !!(o.shadows || o.highlights);
+
+// sRGB to linear for the 256 byte values; linear to sRGB from a fine table with
+// interpolation, within a hundredth of a level, so a byte goes there and back unchanged.
+core.SRGB_LIN = (() => {
+  const t = new Float32Array(256);
+  for (let i = 0; i < 256; i++) { const c = i / 255; t[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+  return t;
+})();
+core.LIN_STEPS = 4096;
+core.LIN_SRGB = (() => {
+  const t = new Float32Array(core.LIN_STEPS + 2);
+  for (let i = 0; i < t.length; i++) { const x = Math.min(1, i / core.LIN_STEPS); t[i] = x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055; }
+  return t;
+})();
+core.toSrgb = (v) => {
+  if (!(v > 0)) return 0;
+  if (v >= 1) return 1;
+  const t = v * core.LIN_STEPS, i = t | 0, L = core.LIN_SRGB;
+  return L[i] + (t - i) * (L[i + 1] - L[i]);
+};
+core.smoothstep = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return (3 - 2 * t) * t * t; };
+
+// More light on a linear value v by gain k. Below 1 it is plain dimming. Above 1 every
+// value up to the knee gets the full gain; past it, the top rolls off smoothly (same
+// slope at the knee, a curve u / (1 + c u) beyond) so that white lands on white: nothing
+// clips, and a gain just over 1 is just over no change.
+core.ADJ_KNEE = 0.5;            // linear, about byte 188
+core.adjGain = (v, k) => {
+  const y = k * v, t = core.ADJ_KNEE;
+  if (k <= 1 || y <= t) return y;
+  const S = 1 - t, U = k - t, u = y - t;
+  return t + u / (1 + u * (U - S) / (S * U));
+};
+
+// Contrast curve on a value as seen (0 to 1). Black, mid grey and white stay put; for c
+// between -0.5 and 0.5 the curve keeps rising, so no tones swap places.
+core.adjCurve = (p, c) => p - 2 * c * p * (1 - p) * (1 - 2 * p);
+
+// The light as seen (0 to 1) of n RGBA pixels: the luminance of the linear values, back in sRGB.
+core.adjLight = (d, n) => {
+  const L = new Float32Array(n), T = core.SRGB_LIN;
+  for (let i = 0; i < n; i++) L[i] = core.toSrgb(0.2126 * T[d[4 * i]] + 0.7152 * T[d[4 * i + 1]] + 0.0722 * T[d[4 * i + 2]]);
+  return L;
+};
+
+core.adjGuideDims = (W, H) => {
+  const k = Math.min(1, core.ADJ_BASE_LONG / Math.max(W, H));
+  return { w: Math.max(1, Math.round(W * k)), h: Math.max(1, Math.round(H * k)) };
+};
+
+// The area light of a photo: the self-guided filter's a and b on a small copy of its
+// light, with the window scaled to the copy. adjustPixels samples a and b at full size
+// and applies them to each full-size pixel's own light, so the base keeps sharp edges
+// however large the photo is (He and Sun's fast guided filter).
+core.adjGuide = (src) => {
+  const { w, h } = core.adjGuideDims(src.width, src.height);
+  const c = core.makeCanvas(w, h), ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data;
+  core.release(c);
+  const r = Math.max(1, Math.round(core.ADJ_BASE_R * Math.max(w, h) / core.ADJ_BASE_LONG));
+  return { ...core.selfGuidedCoeffs(core.adjLight(d, w * h), w, h, r, core.ADJ_BASE_EPS), w, h };
+};
+
+// Adjust RGBA bytes in place (a Uint8ClampedArray, so values are rounded and kept in
+// range on the way in). The block is rows y0 onward of a W x H image. o holds the
+// slider values (exposure in stops, the rest -100 to 100); g is adjGuide's result for
+// that image, needed only for shadows and highlights. Clear pixels are left alone.
+core.adjustPixels = (d, W, H, o, g = null, y0 = 0) => {
+  const rows = d.length / (4 * W), T = core.SRGB_LIN;
+  const ev = Math.pow(2, o.exposure || 0);
+  const sh = (o.shadows || 0) / 100 * core.ADJ_TONE_STOPS * Math.LN2;
+  const hi = (o.highlights || 0) / 100 * core.ADJ_TONE_STOPS * Math.LN2;
+  const t = (o.warmth || 0) / 100 * core.ADJ_WARM_STOPS;
+  const wr = Math.pow(2, t), wb = Math.pow(2, -t), norm = 0.2126 * wr + 0.7152 + 0.0722 * wb;
+  const kr = ev * wr / norm, kg = ev / norm, kb = ev * wb / norm;
+  const c = (o.contrast || 0) / 100 * core.ADJ_CONTRAST, s = 1 + (o.saturation || 0) / 100;
+  const tone = !!g && (sh !== 0 || hi !== 0);
+  // Before saturation, a channel's value depends only on its byte and the gain. Without
+  // shadows and highlights the gain is fixed: one table of 256 per channel. With them it
+  // depends on the area light alone, taken in ADJ_TONE_STEPS steps: a table of 256 per step.
+  const steps = tone ? core.ADJ_TONE_STEPS + 1 : 1;
+  const tr = new Float32Array(256 * steps), tg = new Float32Array(256 * steps), tb = new Float32Array(256 * steps);
+  for (let j = 0; j < steps; j++) {
+    const base = j / core.ADJ_TONE_STEPS;
+    const f = tone ? Math.exp(sh * (1 - core.smoothstep(0, core.ADJ_SHADOW_TOP, base)) + hi * core.smoothstep(core.ADJ_HIGHLIGHT_FROM, 1, base)) : 1;
+    for (let v = 0; v < 256; v++) {
+      const at = 256 * j + v, q = [core.toSrgb(core.adjGain(T[v], kr * f)), core.toSrgb(core.adjGain(T[v], kg * f)), core.toSrgb(core.adjGain(T[v], kb * f))];
+      tr[at] = c ? core.adjCurve(q[0], c) : q[0]; tg[at] = c ? core.adjCurve(q[1], c) : q[1]; tb[at] = c ? core.adjCurve(q[2], c) : q[2];
+    }
+  }
+  // Where each column falls on the small copy, for sampling a and b between its pixels.
+  let gx0, gx1, gfx;
+  if (tone) {
+    gx0 = new Int32Array(W); gx1 = new Int32Array(W); gfx = new Float32Array(W);
+    for (let x = 0; x < W; x++) {
+      const u = Math.min(g.w - 1, Math.max(0, (x + 0.5) * g.w / W - 0.5));
+      gx0[x] = u | 0; gx1[x] = Math.min(g.w - 1, gx0[x] + 1); gfx[x] = u - gx0[x];
+    }
+  }
+  for (let y = 0; y < rows; y++) {
+    let r0 = 0, r1 = 0, fy = 0;
+    if (tone) {
+      const v = Math.min(g.h - 1, Math.max(0, (y + y0 + 0.5) * g.h / H - 0.5)), j = v | 0;
+      r0 = j * g.w; r1 = Math.min(g.h - 1, j + 1) * g.w; fy = v - j;
+    }
+    for (let x = 0; x < W; x++) {
+      const i = 4 * (y * W + x);
+      if (!d[i + 3]) continue;
+      let at = 0;
+      if (tone) {
+        const p00 = r0 + gx0[x], p01 = r0 + gx1[x], p10 = r1 + gx0[x], p11 = r1 + gx1[x], fx = gfx[x];
+        const ga = (g.a[p00] * (1 - fx) + g.a[p01] * fx) * (1 - fy) + (g.a[p10] * (1 - fx) + g.a[p11] * fx) * fy;
+        const gb = (g.b[p00] * (1 - fx) + g.b[p01] * fx) * (1 - fy) + (g.b[p10] * (1 - fx) + g.b[p11] * fx) * fy;
+        const light = core.toSrgb(0.2126 * T[d[i]] + 0.7152 * T[d[i + 1]] + 0.0722 * T[d[i + 2]]);
+        at = 256 * Math.round(Math.min(1, Math.max(0, ga * light + gb)) * core.ADJ_TONE_STEPS);
+      }
+      let pr = tr[at + d[i]], pg = tg[at + d[i + 1]], pb = tb[at + d[i + 2]];
+      if (s !== 1) {
+        const Y = 0.2126 * pr + 0.7152 * pg + 0.0722 * pb;
+        pr = Y + (pr - Y) * s; pg = Y + (pg - Y) * s; pb = Y + (pb - Y) * s;
+      }
+      d[i] = pr * 255; d[i + 1] = pg * 255; d[i + 2] = pb * 255;
+    }
+  }
+  return d;
+};
+
+// The photo with light and colour adjusted, as a new canvas, a band of rows at a time.
+core.renderAdjust = (src, o, g = null) => {
+  const W = src.width, H = src.height, out = core.makeCanvas(W, H);
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(src, 0, 0);
+  if (core.adjNeutral(o)) return out;
+  for (let y0 = 0; y0 < H; y0 += core.ADJ_BAND) {
+    const img = ctx.getImageData(0, y0, W, Math.min(core.ADJ_BAND, H - y0));
+    core.adjustPixels(img.data, W, H, o, g, y0);
+    ctx.putImageData(img, 0, y0);
+  }
   return out;
 };
 
@@ -5074,6 +5295,72 @@ $('#skin-texture').addEventListener('input', (e) => tools.skin.setTexture(+e.tar
 $('#skin-brush').addEventListener('input', (e) => { tools.skin.s.brush = +e.target.value; tools.skin.sync(); });
 $('#skin-undo-stroke').addEventListener('click', () => tools.skin.undoStroke());
 
+/* ---------- Tool: adjust (light and colour) ---------- */
+
+// The sheet shows the sliders on a screen-size copy, worked out at most once a frame
+// while a slider moves; Apply runs the same sums on the full photo. The area light for
+// shadows and highlights is found once, the first time either moves, and serves both.
+// Every opening starts at 0: what was applied before is already in the photo.
+const ADJ_PREVIEW_LONG = 1600;
+const ADJ_KEYS = Object.keys(core.ADJ_NEUTRAL);
+const adjLabel = (key, v) => (v > 0 ? '+' : v < 0 ? '-' : '') + (key === 'exposure' ? Math.abs(v).toFixed(2) + ' EV' : Math.abs(v));
+
+tools.adjust = {
+  s: null,
+  open() {
+    this.s = { ...core.ADJ_NEUTRAL };
+    this.guide = null;
+    const src = app.edits.current;
+    const screen = Math.max(view.cssW, view.cssH) * view.dpr;
+    const k = Math.min(1, Math.min(ADJ_PREVIEW_LONG, screen) / Math.max(src.width, src.height));
+    const W = Math.max(1, Math.round(src.width * k)), H = Math.max(1, Math.round(src.height * k));
+    const photo = core.makeCanvas(W, H), ctx = photo.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(src, 0, 0, W, H);
+    this.pv = { W, H, photo, pixels: ctx.getImageData(0, 0, W, H) };
+    app.preview = { src: photo, w: src.width, h: src.height, texts: app.edits.texts };
+    this.sync();
+  },
+  close() { this.pv = null; this.guide = null; },   // pv.photo is app.preview.src, released by closeTool
+  areaLight() {
+    if (!core.adjTone(this.s)) return null;
+    if (!this.guide) this.guide = core.adjGuide(app.edits.current);
+    return this.guide;
+  },
+  set(key, v) {
+    this.s[key] = key === 'exposure' ? Math.round(v * 100) / 100 : Math.round(v);
+    this.sync();
+    if (this.queued) return;
+    this.queued = true;
+    requestAnimationFrame(() => { this.queued = false; this.render(); });
+  },
+  render() {
+    const pv = this.pv;
+    if (!pv) return;
+    const img = new ImageData(new Uint8ClampedArray(pv.pixels.data), pv.W, pv.H);
+    if (!core.adjNeutral(this.s)) core.adjustPixels(img.data, pv.W, pv.H, this.s, this.areaLight());
+    pv.photo.getContext('2d').putImageData(img, 0, 0);
+    requestDraw();
+  },
+  sync() {
+    for (const key of ADJ_KEYS) {
+      const v = this.s[key];
+      $('#adj-' + key).value = String(v);
+      $('#adj-' + key + '-out').textContent = adjLabel(key, v);
+      $('[data-adj-reset="' + key + '"]').toggleAttribute('data-changed', !!v);
+    }
+    const n = ADJ_KEYS.filter((key) => this.s[key]).length;
+    $('#adjust-out').textContent = n ? n + ' changed. Tap a name to reset it.' : 'Move a slider.';
+  },
+  async apply() {
+    if (core.adjNeutral(this.s)) return;
+    const o = { ...this.s }, g = this.areaLight();
+    await commit('Adjust', (img) => core.renderAdjust(img, o, g));
+  },
+};
+for (const el of $$('[data-adj]')) el.addEventListener('input', () => tools.adjust.set(el.dataset.adj, +el.value));
+for (const el of $$('[data-adj-reset]')) el.addEventListener('click', (e) => { e.preventDefault(); tools.adjust.set(el.dataset.adjReset, 0); });
+
 /* ---------- Tool: spot eraser ---------- */
 
 // Each stroke is healed at full size on a working copy as soon as the finger
@@ -7823,7 +8110,7 @@ receiveShared().catch((err) => notify('The shared file could not be opened: ' + 
 // Handles for the test suites. Read-only use; the app does not depend on it.
 window.retouch = {
   APP_VERSION, MAX_WORKING_PIXELS, HISTORY_DEPTH, CROP_ROTATE_MARGIN, RATIOS, TEXT_FONTS,
-  BG_MIN_PERSON, BG_PREVIEW_LONG, BG_FEATHER_STEP, BG_VENDOR, SPOT_LARGE,
+  BG_MIN_PERSON, BG_PREVIEW_LONG, BG_FEATHER_STEP, BG_VENDOR, SPOT_LARGE, ADJ_PREVIEW_LONG,
   core, app, view, tools, segmenter, openFile, openTool, closeTool, commit, commitTexts, encodeImage, fontsReady, undo, redo, draw,
   player, pl, loadMediabunny, readClip, exportClip, joinPlan, checkOne, VIDEO_EXPORT_TEMP,
   skinGPU, skinCPU, skinRun, skinFrame, SKIN_GPU_TILE, pip,

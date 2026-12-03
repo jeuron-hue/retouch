@@ -819,7 +819,7 @@ test('before / after hold on the main view and on every tool', async () => {
   await hold('#hold-main');
   await page.evaluate(BG_INIT);
   await page.evaluate(() => { window.__fakeSeg([0, 0, 77], 300); window.__fakeSkin([0, 0, 77], 300); });
-  for (const t of ['crop', 'resize', 'pad', 'text', 'bg', 'skin', 'spot']) {
+  for (const t of ['crop', 'resize', 'pad', 'text', 'bg', 'skin', 'spot', 'adjust']) {
     await page.click('[data-open-tool="' + t + '"]');
     await hold('.sheet-panel[data-tool="' + t + '"] [data-hold]');
     await idle(page);
@@ -896,7 +896,7 @@ test('phone layout: tap targets at least 44 px, no sideways scroll', async () =>
   await checkVisible('editing');
   await page.evaluate(BG_INIT);
   await page.evaluate(() => { window.__fakeSeg([0, 0, 77], 300); window.__fakeSkin([0, 0, 77], 300); });
-  for (const t of ['crop', 'resize', 'pad', 'text', 'bg', 'bg-brush', 'skin', 'skin-brush', 'spot']) {
+  for (const t of ['crop', 'resize', 'pad', 'text', 'bg', 'bg-brush', 'skin', 'skin-brush', 'spot', 'adjust']) {
     if (t === 'bg-brush') { await page.click('[data-open-tool="bg"]'); await idle(page); await page.click('[data-bgmode="erase"]'); }
     else if (t === 'skin-brush') { await page.click('[data-open-tool="skin"]'); await idle(page); await page.click('[data-skinmode="erase"]'); }
     else await page.click('[data-open-tool="' + t + '"]');
@@ -2933,6 +2933,240 @@ test('spot: a tap fills a spot, a stroke fills a scratch; undo stroke; two finge
   await page.waitForSelector('.notice[data-id="spot-large"]');
   await page.click('.sheet-panel[data-tool="spot"] [data-cancel]');
   assert((await page.evaluate(() => retouch.app.edits.stack.length)) === 3, 'cancel keeps nothing');
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
+/* ---------- Light and colour: the Adjust tool ---------- */
+
+// Reference sums for Adjust, written from the formulas with exact powers and no tables.
+// The constants are typed out here on purpose (0.35 stops of warmth, contrast slope 1.5,
+// 1.5 stops of shadows and highlights, 0.65 and 0.35 for where they act), so a change
+// to any of them in retouch.html fails these tests.
+const adjLin = (b) => { const c = b / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+const adjEnc = (v) => { v = Math.min(1, Math.max(0, v)); return v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055; };
+const adjSmooth = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+// rgb bytes, slider values, and the stops shadows and highlights add (from the area light).
+function refAdjust(rgb, o, stops = 0) {
+  const t = (o.warmth || 0) / 100 * 0.35, wr = 2 ** t, wb = 2 ** -t, n = 0.2126 * wr + 0.7152 + 0.0722 * wb;
+  const ev = 2 ** (o.exposure || 0) * 2 ** stops, k = [ev * wr / n, ev / n, ev * wb / n];
+  const gain = (L, K) => { const y = K * L; if (K <= 1 || y <= 0.5) return y; const u = y - 0.5, U = K - 0.5; return 0.5 + u / (1 + u * (U - 0.5) / (0.5 * U)); };
+  let p = rgb.map((v, i) => adjEnc(gain(adjLin(v), k[i])));
+  const c = (o.contrast || 0) / 200;
+  p = p.map((q) => q - 2 * c * q * (1 - q) * (1 - 2 * q));
+  const s = 1 + (o.saturation || 0) / 100, Y = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+  return p.map((q) => Math.min(255, Math.max(0, (Y + (q - Y) * s) * 255)));
+}
+// Stops from shadows and highlights for an area as light as base (0 to 1, as seen).
+const refTone = (o, base) => 1.5 * ((o.shadows || 0) / 100 * (1 - adjSmooth(0, 0.65, base)) + (o.highlights || 0) / 100 * adjSmooth(0.35, 1, base));
+// The light as seen of a grey byte is the byte itself.
+const ADJ_SETS = [
+  { exposure: 1 }, { exposure: -1.5 }, { exposure: 2, contrast: 40 }, { contrast: 100 }, { contrast: -100 },
+  { warmth: 100 }, { warmth: -60, saturation: 50 }, { saturation: -100 }, { saturation: 100, exposure: 0.5 },
+  { exposure: -0.35, contrast: -30, warmth: 25, saturation: -20 },
+];
+
+test('adjust core: exposure, contrast, warmth and saturation against a direct reading (independent check)', async () => {
+  const { ctx, page } = await newApp();
+  let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const cols = [];
+  for (let v = 0; v < 256; v++) cols.push([v, v, v]);
+  for (let i = 0; i < 300; i++) cols.push([0, 0, 0].map(() => Math.floor(rnd() * 256)));
+  cols.push([255, 0, 0], [0, 255, 0], [0, 0, 255], [250, 200, 20], [12, 40, 220]);
+  const r = await page.evaluate(([cols, sets]) => {
+    const core = retouch.core, out = {};
+    const run = (o, list = cols) => {
+      const d = new Uint8ClampedArray(list.length * 4);
+      list.forEach((c, i) => { d.set(c, 4 * i); d[4 * i + 3] = 255; });
+      core.adjustPixels(d, list.length, 1, o);
+      return Array.from(d);
+    };
+    out.neutral = run({ ...core.ADJ_NEUTRAL });
+    out.sets = sets.map((o) => run(o));
+    // A byte to linear and back is the same byte.
+    out.roundTrip = Array.from({ length: 256 }, (_, i) => Math.round(core.toSrgb(core.SRGB_LIN[i]) * 255) === i).every(Boolean);
+    // Clear pixels are left alone; half-clear ones keep their alpha.
+    const d = new Uint8ClampedArray([10, 20, 30, 0, 100, 100, 100, 128]);
+    core.adjustPixels(d, 2, 1, { exposure: 2, warmth: 50 });
+    out.alpha = Array.from(d);
+    // Ramps stay in order however hard the sliders are pushed.
+    const ramp = cols.slice(0, 256);
+    out.rising = [{ exposure: 2 }, { exposure: -2 }, { contrast: 100 }, { contrast: -100 }, { exposure: 2, contrast: 100 }].map((o) => {
+      const g = run(o, ramp); for (let i = 4; i < g.length; i += 4) if (g[i] < g[i - 4]) return false; return true;
+    });
+    out.neutralKeys = [core.adjNeutral({ ...core.ADJ_NEUTRAL }), core.adjNeutral({ ...core.ADJ_NEUTRAL, saturation: -1 }), core.adjNeutral({ ...core.ADJ_NEUTRAL, exposure: 0.05 })];
+    out.toneKeys = [core.adjTone({ shadows: 5 }), core.adjTone({ highlights: -5 }), core.adjTone({ exposure: 1, contrast: 5 })];
+    out.dims = [core.adjGuideDims(4000, 3000), core.adjGuideDims(300, 200), core.adjGuideDims(1000, 3000)];
+    return out;
+  }, [cols, ADJ_SETS]);
+  const flat = cols.flatMap((c) => [...c, 255]);
+  assert(r.neutral.every((v, i) => v === flat[i]), 'all sliders at 0 change nothing');
+  assert(r.roundTrip, 'sRGB to linear and back keeps every byte');
+  ADJ_SETS.forEach((o, k) => {
+    let worst = 0, at = -1;
+    cols.forEach((c, i) => {
+      const want = refAdjust(c, o);
+      for (let j = 0; j < 3; j++) { const e = Math.abs(r.sets[k][4 * i + j] - want[j]); if (e > worst) { worst = e; at = i; } }
+    });
+    assert(worst <= 1, JSON.stringify(o) + ': off by ' + worst.toFixed(2) + ' at ' + cols[at] + ' -> ' + r.sets[k].slice(4 * at, 4 * at + 3) + ', want ' + refAdjust(cols[at], o).map((v) => v.toFixed(1)));
+  });
+  const got = (k, rgb) => { const i = cols.findIndex((c) => c.join() === rgb.join()); return r.sets[k].slice(4 * i, 4 * i + 3); };
+  // Plain facts a person would check by eye.
+  assert(got(0, [255, 255, 255]).join() === '255,255,255' && got(0, [0, 0, 0]).join() === '0,0,0', 'more exposure keeps black and white');
+  assert(got(0, [118, 118, 118])[0] >= 160, 'one stop up lifts mid grey by a full stop: ' + got(0, [118, 118, 118]));
+  assert(got(0, [250, 250, 250])[0] < 255, 'and rolls off near white instead of clipping: ' + got(0, [250, 250, 250]));
+  assert(got(1, [255, 255, 255])[0] < 170, 'one and a half stops down greys white: ' + got(1, [255, 255, 255]));
+  const warm = got(5, [128, 128, 128]);
+  assert(warm[0] > warm[1] + 10 && warm[1] > warm[2] + 10, 'warmth turns grey amber: ' + warm);
+  near(0.2126 * adjLin(warm[0]) + 0.7152 * adjLin(warm[1]) + 0.0722 * adjLin(warm[2]), adjLin(128), 0.004, 'warmth keeps the brightness of grey');
+  assert(cols.every((c, i) => r.sets[7][4 * i] === r.sets[7][4 * i + 1] && r.sets[7][4 * i + 1] === r.sets[7][4 * i + 2]), 'saturation -100 is black and white');
+  const hard = got(3, [64, 64, 64]), soft = got(4, [64, 64, 64]);
+  assert(hard[0] < 64 - 10 && soft[0] > 64 + 10, 'contrast darkens darks, less contrast lifts them: ' + hard + ' / ' + soft);
+  assert(r.alpha.join() === '10,20,30,0,' + r.alpha.slice(4, 7).join() + ',128' && r.alpha[4] > 100, 'clear pixel untouched, alpha kept: ' + r.alpha);
+  assert(r.rising.every(Boolean), 'ramps stay in order: ' + r.rising);
+  assert(r.neutralKeys.join() === 'true,false,false' && r.toneKeys.join() === 'true,true,false', 'neutral and tone tests: ' + r.neutralKeys + ' / ' + r.toneKeys);
+  assert(JSON.stringify(r.dims) === JSON.stringify([{ w: 1024, h: 768 }, { w: 300, h: 200 }, { w: 341, h: 1024 }]), 'area light copy size: ' + JSON.stringify(r.dims));
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+}, { core: true });
+
+// In the page: a W x H canvas, dark (byte lo) left of x = edge and bright (byte hi) from it
+// on, each with a fine checker grain of +/- g; or one flat grey when lo === hi and g = 0.
+const ADJ_INIT = () => {
+  window.__adjCanvas = (W, H, edge, lo, hi, g) => {
+    const c = retouch.core.makeCanvas(W, H), ctx = c.getContext('2d');
+    const img = ctx.createImageData(W, H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const v = (x < edge ? lo : hi) + (((x >> 1) + (y >> 1)) % 2 ? g : -g), i = 4 * (y * W + x);
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    return c;
+  };
+  // Mean and spread of the green channel over columns x0 to x1 - 1, all rows.
+  window.__adjStats = (c, x0, x1) => {
+    const d = c.getContext('2d', { willReadFrequently: true }).getImageData(x0, 0, x1 - x0, c.height).data;
+    let s = 0, s2 = 0, n = 0;
+    for (let i = 1; i < d.length; i += 4) { s += d[i]; s2 += d[i] * d[i]; n++; }
+    const m = s / n;
+    return { mean: m, sd: Math.sqrt(Math.max(0, s2 / n - m * m)) };
+  };
+  window.__adjFlat = (W, H, rgb) => {
+    const c = retouch.core.makeCanvas(W, H), ctx = c.getContext('2d');
+    ctx.fillStyle = 'rgb(' + rgb.join(',') + ')'; ctx.fillRect(0, 0, W, H);
+    return c;
+  };
+  window.__adjRun = (c, o) => retouch.core.renderAdjust(c, o, retouch.core.adjTone(o) ? retouch.core.adjGuide(c) : null);
+};
+
+test('adjust core: shadows and highlights follow the area light, keep detail and leave no halo at an edge', async () => {
+  const { ctx, page } = await newApp({ init: ADJ_INIT });
+  const r = await page.evaluate(() => {
+    const out = {};
+    // Flat colours: the area light is the colour's own light, so the stops are known exactly.
+    out.flat = [];
+    for (const rgb of [[40, 40, 40], [128, 128, 128], [215, 215, 215], [30, 90, 200], [200, 120, 40]]) {
+      for (const o of [{ shadows: 100 }, { highlights: -100 }, { shadows: -60, highlights: 70 }]) {
+        const got = window.__adjRun(window.__adjFlat(64, 48, rgb), o);
+        out.flat.push({ rgb, o, got: retouch.readPixels(got, 30, 20, 1, 1) });
+      }
+    }
+    // Small dark dots (3 x 3 px) on a bright wall: their area is bright, so shadows leave them.
+    const dots = window.__adjFlat(300, 200, [215, 215, 215]);
+    dots.getContext('2d').fillStyle = 'rgb(40,40,40)';
+    for (let y = 20; y < 200; y += 20) for (let x = 20; x < 300; x += 20) dots.getContext('2d').fillRect(x, y, 3, 3);
+    out.dots = retouch.readPixels(window.__adjRun(dots, { shadows: 100 }), 141, 101, 1, 1)[1];
+    // Dark grainy half (40) beside a bright grainy half (215), a sharp edge at x = 200.
+    const c = window.__adjCanvas(400, 200, 200, 40, 215, 6);
+    const zone = (img) => ({ dark: window.__adjStats(img, 20, 150), bright: window.__adjStats(img, 250, 380), darkEdge: window.__adjStats(img, 196, 200), brightEdge: window.__adjStats(img, 200, 204) });
+    out.before = zone(c);
+    out.shadows = zone(window.__adjRun(c, { shadows: 100 }));
+    out.highlights = zone(window.__adjRun(c, { highlights: -100 }));
+    // A photo wider than the small copy: the edge stays sharp at full size.
+    const big = window.__adjCanvas(2400, 120, 1200, 40, 215, 0);
+    out.big = { before: window.__adjStats(big, 1200, 1203).mean, after: window.__adjStats(window.__adjRun(big, { shadows: 100 }), 1200, 1203).mean, far: window.__adjStats(window.__adjRun(big, { shadows: 100 }), 100, 300).mean };
+    // Bands of 7 rows give the same picture as bands of 256.
+    const o = { shadows: 80, highlights: -50, exposure: 0.4, contrast: 20, warmth: 10, saturation: 10 };
+    const tall = window.__adjFlat(120, 300, [40, 40, 40]);         // dark top, bright from row 150
+    tall.getContext('2d').fillStyle = 'rgb(215,215,215)'; tall.getContext('2d').fillRect(0, 150, 120, 150);
+    const g = retouch.core.adjGuide(tall), a = retouch.readPixels(retouch.core.renderAdjust(tall, o, g));
+    retouch.core.ADJ_BAND = 7;
+    const b = retouch.readPixels(retouch.core.renderAdjust(tall, o, g));
+    retouch.core.ADJ_BAND = 256;
+    out.bands = a.every((v, i) => v === b[i]);
+    return out;
+  });
+  for (const f of r.flat) {
+    const light = adjEnc(0.2126 * adjLin(f.rgb[0]) + 0.7152 * adjLin(f.rgb[1]) + 0.0722 * adjLin(f.rgb[2]));
+    samePx(f.got, refAdjust(f.rgb, {}, refTone(f.o, light)), 1, f.rgb + ' with ' + JSON.stringify(f.o));
+  }
+  near(r.dots, 40, 3, 'a small dark dot on a bright wall is not lifted by shadows');
+  const b = r.before, s = r.shadows, h = r.highlights;
+  assert(s.dark.mean > b.dark.mean + 15, 'shadows +100 lift the dark half: ' + b.dark.mean.toFixed(1) + ' to ' + s.dark.mean.toFixed(1));
+  assert(s.dark.sd > 1.3 * b.dark.sd, 'its grain is lifted with it, not flattened: ' + b.dark.sd.toFixed(2) + ' to ' + s.dark.sd.toFixed(2));
+  near(s.bright.mean, b.bright.mean, 1, 'shadows leave the bright half');
+  near(s.brightEdge.mean, b.brightEdge.mean, 2, 'no halo on the bright side of the edge');
+  assert(s.darkEdge.mean > b.darkEdge.mean + 8, 'the dark side is lifted right up to the edge: ' + s.darkEdge.mean.toFixed(1));
+  assert(h.bright.mean < b.bright.mean - 40, 'highlights -100 bring the bright half down: ' + b.bright.mean.toFixed(1) + ' to ' + h.bright.mean.toFixed(1));
+  assert(h.bright.sd > 0.4 * b.bright.sd, 'and keep its grain: ' + b.bright.sd.toFixed(2) + ' to ' + h.bright.sd.toFixed(2));
+  near(h.dark.mean, b.dark.mean, 1, 'highlights leave the dark half');
+  near(h.darkEdge.mean, b.darkEdge.mean, 2, 'no halo on the dark side of the edge');
+  near(r.big.after, r.big.before, 2, 'a 2400 px photo keeps a sharp edge from its 1024 px area light');
+  assert(r.big.far > 55, 'and its dark side is lifted: ' + r.big.far.toFixed(1));
+  assert(r.bands, 'band size makes no difference');
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+}, { core: true });
+
+test('adjust: the sheet previews, applies one step, keeps the text, undoes; a name resets its slider', async () => {
+  const { ctx, page } = await newApp({ init: TEXT_INIT });
+  await load(page, gradient());
+  await textBox(page, { text: 'HI', size: 30 });
+  const boxes = await texts(page);
+  const orig = await page.evaluate(() => retouch.readPixels(retouch.app.edits.current));
+  const frame = () => page.evaluate(() => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res))));
+  const slide = async (key, v) => { await page.fill('#adj-' + key, String(v)); await page.dispatchEvent('#adj-' + key, 'input'); };
+  // Nothing moved: Apply adds no step.
+  await page.click('[data-open-tool="adjust"]');
+  assert((await page.textContent('#adjust-out')) === 'Move a slider.', 'status ' + await page.textContent('#adjust-out'));
+  assert((await page.textContent('#strip-code')) === '1 edit ▸ Adjust', 'strip ' + await page.textContent('#strip-code'));
+  await applyTool(page, 'adjust');
+  assert(await page.evaluate(() => retouch.app.edits.stack.length) === 2, 'no step for no change');
+  // Exposure +1 and saturation -100, then the saturation name tapped back to 0.
+  await page.click('[data-open-tool="adjust"]');
+  await slide('exposure', 1);
+  await slide('saturation', -100);
+  await frame();
+  assert((await page.textContent('#adj-exposure-out')) === '+1.00 EV' && (await page.textContent('#adj-saturation-out')) === '-100', 'readouts');
+  assert((await page.textContent('#adjust-out')) === '2 changed. Tap a name to reset it.', 'status ' + await page.textContent('#adjust-out'));
+  const grey = await page.evaluate(() => retouch.readPixels(retouch.app.preview.src, 200, 30, 1, 1));
+  assert(grey[0] === grey[1] && grey[1] === grey[2], 'preview in black and white: ' + grey);
+  await page.click('[data-adj-reset="saturation"]');
+  await frame();
+  assert((await page.inputValue('#adj-saturation')) === '0' && (await page.textContent('#adj-saturation-out')) === '0', 'saturation back to 0');
+  assert((await page.textContent('#adjust-out')) === '1 changed. Tap a name to reset it.', 'status after reset');
+  const pv = await page.evaluate(() => retouch.readPixels(retouch.app.preview.src));
+  assert(await page.evaluate(() => retouch.app.preview.src.width === retouch.app.edits.current.width), 'a small photo is previewed at full size');
+  await applyTool(page, 'adjust');
+  const got = await page.evaluate(() => retouch.readPixels(retouch.app.edits.current));
+  assert(got.every((v, i) => v === pv[i]), 'the result is what the preview showed');
+  let worst = 0;
+  for (let i = 0; i < got.length; i += 4) for (let j = 0; j < 3; j++) worst = Math.max(worst, Math.abs(got[i + j] - refAdjust(orig.slice(i, i + 3), { exposure: 1 })[j]));
+  assert(worst <= 1, 'exposure +1 over the whole photo, off by ' + worst.toFixed(2));
+  assert((await page.evaluate(() => retouch.app.edits.stack[retouch.app.edits.index].label)) === 'Adjust', 'history label');
+  assert(JSON.stringify(await texts(page)) === JSON.stringify(boxes), 'text boxes carried through');
+  await page.click('#btn-undo');
+  const back = await page.evaluate(() => retouch.readPixels(retouch.app.edits.current));
+  assert(back.every((v, i) => v === orig[i]), 'undo restores the photo');
+  // Every opening starts from 0; shadows work from the sheet too.
+  await page.click('[data-open-tool="adjust"]');
+  assert((await page.inputValue('#adj-exposure')) === '0' && (await page.textContent('#adj-exposure-out')) === '0.00 EV', 'sliders start at 0');
+  await slide('shadows', 100);
+  await frame();
+  assert(await page.evaluate(() => !!retouch.tools.adjust.guide), 'the area light is found once shadows move');
+  await applyTool(page, 'adjust');
+  const lifted = await page.evaluate(() => retouch.readPixels(retouch.app.edits.current, 40, 40, 1, 1));
+  assert(lifted[1] > orig[(40 * 241 + 40) * 4 + 1] + 10, 'shadows lift a dark corner: ' + lifted);
   assert(page.errors.length === 0, page.errors.join('; '));
   await ctx.close();
 });
