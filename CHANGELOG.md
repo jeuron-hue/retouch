@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Each entry gives the version, the date and time it was released (Singapore time, 24-hour) and what changed. Why each change was made, and what Gary's runs on the Pixel showed, is in CLAUDE.md.
 
+## v0.15.2, 24/12/26 0332 hrs
+- File check is gone from the start screen. It was there to test whether retouch could save over a photo, which Save over original now does, and it wrote over real photos. Save over original works as before.
+- Video check stays.
+
 ## v0.15.1, 24/12/26 0116 hrs
 - Cut out and Smooth skin: the brush buttons now say what they do (Result, Paint keep, Paint remove; Result, Paint add, Paint remove), each paint button has its own caption on the photo, and tapping the tick with a paint button picked but nothing painted says that the paint changed nothing.
 
