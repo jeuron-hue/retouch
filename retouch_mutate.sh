@@ -390,6 +390,13 @@ adjust: bands overlap ||| for (let y0 = 0; y0 < H; y0 += core.ADJ_BAND) ||| for 
 adjust: smoothstep is a straight ramp ||| return (3 - 2 * t) * t * t; }; ||| return t; };
 adjust: area light is the plain mean of the bytes ||| L[i] = core.toSrgb(0.2126 * T[d[4 * i]] + 0.7152 * T[d[4 * i + 1]] + 0.0722 * T[d[4 * i + 2]]); ||| L[i] = (d[4 * i] + d[4 * i + 1] + d[4 * i + 2]) / 765;
 adjust: tone gain tabled too coarsely ||| core.ADJ_TONE_STEPS = 512; ||| core.ADJ_TONE_STEPS = 16;
+batch: crop ignores the ratio ||| core.cropMaxRect(w, h, 0, R, 0) ||| core.cropMaxRect(w, h, 0, null, 0)
+batch: size may enlarge ||| k = Math.min(1, o.size / Math.max(F.W, F.H)); ||| k = o.size / Math.max(F.W, F.H);
+batch: 1080 wide taken as a long edge ||| o.size === 'w1080' ? 'width' : 'long' ||| o.size === 'w1080' ? 'long' : 'long'
+batch: working limit ignored ||| const kMax = core.padScale(F.W, F.H, maxPixels); ||| const kMax = 1;
+batch: scaled canvas puts the photo at the top ||| core.padOffset(W, H, sw, sh, 0.5, 0.5) ||| core.padOffset(W, H, sw, sh, 0.5, 0)
+batch: full-size canvas puts the photo at the side ||| core.padOffset(F.W, F.H, cw, ch, 0.5, 0.5) ||| core.padOffset(F.W, F.H, cw, ch, 0, 0.5)
+batch: names may clash ||| while (used.has(name.toLowerCase())) ||| while (false)
 report: small window line misworded ||| if (env.small) lines.push('Small window: ' + env.small); ||| if (env.small) lines.push('Small window ' + env.small);
 EOF
 )

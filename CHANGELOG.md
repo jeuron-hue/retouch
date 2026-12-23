@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. Each entry gives the version, the date and time it was released (Singapore time, 24-hour) and what changed. Why each change was made, and what Gary's runs on the Pixel showed, is in CLAUDE.md.
 
+## v0.15.0, 23/12/26 2305 hrs
+- Batch photos: pick or share several photos at once (up to 50) and one sheet runs the same settings on all of them: shape (crop to a ratio or add a canvas), size, the six Adjust sliders, skin smoothing and the format. Share all or Download all keeps the results, each named after its photo and with its metadata stripped. Before, picking several photos opened only the first.
+- A Batch photos button on the start screen.
+- Notes: Gary's Pixel run of Adjust (v0.14.0) and a framing finding are recorded.
+
 ## v0.14.0, 03/12/26 1320 hrs
 - Adjust, a new photo tool for light and colour: Exposure, Contrast, Highlights, Shadows, Warmth and Saturation sliders, shown on the photo as you slide. Highlights and Shadows go by the light of the area round each pixel, so detail keeps its contrast and edges get no halo. Tap a slider's name to set it back to 0.
 - Notes: the v0.13.0 Save over run on the Pixel is recorded.

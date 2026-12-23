@@ -2,7 +2,7 @@
 <!--
 retouch: personal photo editor, installed as a PWA. Everything runs on the phone.
 
-APP_VERSION 0.14.0 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
+APP_VERSION 0.15.0 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
 
 Build notes: vendored files and their pinned versions. Never upgrade one silently;
 change the version here in the same commit as the file.
@@ -167,7 +167,7 @@ body[data-tool="sound"] .strip [data-for="sound"],body[data-tool="vexport"] .str
 body[data-tool="vcheck"] .strip [data-for="vcheck"],body[data-tool="cut"] .strip [data-for="cut"],
 body[data-tool="vsize"] .strip [data-for="vsize"],body[data-tool="vpad"] .strip [data-for="vpad"],
 body[data-tool="vskin"] .strip [data-for="vskin"],body[data-tool="fcheck"] .strip [data-for="fcheck"],
-body[data-tool="adjust"] .strip [data-for="adjust"]{display:inline}
+body[data-tool="adjust"] .strip [data-for="adjust"],body[data-tool="batch"] .strip [data-for="batch"]{display:inline}
 
 /* Stage: the photo fills everything between the bars. */
 #stage{position:relative;flex:1 1 auto;min-height:0;overflow:hidden;touch-action:none;background:var(--stage)}
@@ -385,6 +385,7 @@ fieldset:disabled{opacity:.4}
   <span class="edge status" id="vcheck-out" data-for="vcheck"></span>
   <span class="edge status" id="fcheck-out" data-for="fcheck"></span>
   <span class="edge status" id="adjust-out" data-for="adjust"></span>
+  <span class="edge status" id="batch-out" data-for="batch"></span>
 </div>
 
 <main id="stage">
@@ -426,6 +427,7 @@ fieldset:disabled{opacity:.4}
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5.5" width="17" height="13" rx="1"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-5 4 4 2.5-2.5L20 17"/></svg>Open photo or video
         </button>
         <button class="btn" id="btn-open-over" hidden>Open to save over</button>
+        <button class="btn" id="btn-batch-empty">Batch photos</button>
         <div class="row">
           <button class="btn" id="btn-check-empty">Video check</button>
           <button class="btn" id="btn-fcheck-empty">File check</button>
@@ -979,6 +981,114 @@ fieldset:disabled{opacity:.4}
     <pre class="report" id="vcheck-report"></pre>
   </div>
 
+  <div class="sheet-panel" data-tool="batch" hidden>
+    <div class="sheet-head">
+      <button class="icon-btn" data-cancel aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <span class="gap"></span>
+      <h2>Batch</h2>
+      <button class="icon-btn hold" data-hold aria-label="Hold to see before" title="Hold to see before"><svg viewBox="0 0 24 24"><circle class="ring" cx="12" cy="12" r="8.5"/><path class="half" d="M12 3.5 A8.5 8.5 0 0 0 12 20.5 Z"/></svg><span class="hold-label">Hold</span></button>
+      <button class="apply" id="batch-run" aria-label="Run on every photo"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>
+    </div>
+    <div class="row" style="gap:6px">
+      <button class="icon-btn boxed" id="batch-prev" aria-label="Previous photo" title="Previous photo"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <span class="readout" id="batch-which" style="flex:1;text-align:center;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+      <button class="icon-btn boxed" id="batch-next" aria-label="Next photo" title="Next photo"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Batch settings">
+      <button role="tab" data-batch-tab="size" aria-selected="true">Size</button>
+      <button role="tab" data-batch-tab="light" aria-selected="false">Light</button>
+      <button role="tab" data-batch-tab="skin" aria-selected="false">Skin</button>
+      <button role="tab" data-batch-tab="save" aria-selected="false">Save</button>
+    </div>
+    <div class="tab-panel" data-batch-panel="size" role="tabpanel">
+      <div class="seg" role="group" aria-label="Shape">
+        <button data-batch-shape="keep" aria-pressed="true">Keep shape</button>
+        <button data-batch-shape="crop" aria-pressed="false">Crop</button>
+        <button data-batch-shape="canvas" aria-pressed="false">Canvas</button>
+      </div>
+      <div class="scroller" id="batch-ratios" role="group" aria-label="Ratio" hidden></div>
+      <div class="seg" role="group" aria-label="Fill" id="batch-fill-row" hidden>
+        <button data-batch-fill="#FFFFFF" aria-pressed="true">White</button>
+        <button data-batch-fill="#000000" aria-pressed="false">Black</button>
+        <button data-batch-fill="blur" aria-pressed="false">Blur</button>
+      </div>
+      <div class="scroller" role="group" aria-label="Size">
+        <button class="chip word" data-batch-size="full" aria-pressed="true">Full size</button>
+        <button class="chip" data-batch-size="2560" aria-pressed="false">2560</button>
+        <button class="chip" data-batch-size="1920" aria-pressed="false">1920</button>
+        <button class="chip" data-batch-size="1280" aria-pressed="false">1280</button>
+        <button class="chip word" data-batch-size="w1080" aria-pressed="false">1080 wide</button>
+      </div>
+    </div>
+    <div class="tab-panel" data-batch-panel="light" role="tabpanel" hidden>
+      <div class="row">
+        <label for="batch-exposure" data-batch-adj-reset="exposure">Exposure</label>
+        <input type="range" id="batch-exposure" data-batch-adj="exposure" min="-2" max="2" step="0.05" value="0">
+        <span class="readout" id="batch-exposure-out">0.00 EV</span>
+      </div>
+      <div class="row">
+        <label for="batch-contrast" data-batch-adj-reset="contrast">Contrast</label>
+        <input type="range" id="batch-contrast" data-batch-adj="contrast" min="-100" max="100" step="1" value="0">
+        <span class="readout" id="batch-contrast-out">0</span>
+      </div>
+      <div class="row">
+        <label for="batch-highlights" data-batch-adj-reset="highlights">Highlights</label>
+        <input type="range" id="batch-highlights" data-batch-adj="highlights" min="-100" max="100" step="1" value="0">
+        <span class="readout" id="batch-highlights-out">0</span>
+      </div>
+      <div class="row">
+        <label for="batch-shadows" data-batch-adj-reset="shadows">Shadows</label>
+        <input type="range" id="batch-shadows" data-batch-adj="shadows" min="-100" max="100" step="1" value="0">
+        <span class="readout" id="batch-shadows-out">0</span>
+      </div>
+      <div class="row">
+        <label for="batch-warmth" data-batch-adj-reset="warmth">Warmth</label>
+        <input type="range" id="batch-warmth" data-batch-adj="warmth" min="-100" max="100" step="1" value="0">
+        <span class="readout" id="batch-warmth-out">0</span>
+      </div>
+      <div class="row">
+        <label for="batch-saturation" data-batch-adj-reset="saturation">Saturation</label>
+        <input type="range" id="batch-saturation" data-batch-adj="saturation" min="-100" max="100" step="1" value="0">
+        <span class="readout" id="batch-saturation-out">0</span>
+      </div>
+    </div>
+    <div class="tab-panel" data-batch-panel="skin" role="tabpanel" hidden>
+      <div class="row">
+        <label for="batch-skin-strength">Strength</label>
+        <input type="range" id="batch-skin-strength" min="0" max="100" step="1" value="0">
+        <span class="readout" id="batch-skin-strength-out">Off</span>
+      </div>
+      <div class="row">
+        <label for="batch-skin-texture">Texture</label>
+        <input type="range" id="batch-skin-texture" min="0" max="100" step="1" value="35">
+        <span class="readout" id="batch-skin-texture-out">35 %</span>
+      </div>
+      <p class="note" style="margin:0">Skin is found on each photo by itself. A photo with no skin is left unsmoothed.</p>
+    </div>
+    <div class="tab-panel" data-batch-panel="save" role="tabpanel" hidden>
+      <div class="seg mono" role="group" aria-label="Format">
+        <button data-batch-format="jpeg" aria-pressed="true">JPEG</button>
+        <button data-batch-format="png" aria-pressed="false">PNG</button>
+        <button data-batch-format="webp" aria-pressed="false">WebP</button>
+      </div>
+      <div class="row" id="batch-quality-row">
+        <label for="batch-quality">Quality</label>
+        <input type="range" id="batch-quality" min="50" max="100" step="1" value="92">
+        <span class="readout" id="batch-quality-out">92</span>
+      </div>
+      <div class="cells">
+        <div class="cell"><span class="k">Photos</span><span class="v" id="batch-count"></span></div>
+        <div class="cell"><span class="k">Done</span><span class="v key" id="batch-done"></span></div>
+        <div class="cell"><span class="k">Files</span><span class="v" id="batch-bytes"></span></div>
+      </div>
+      <div class="tiles" style="gap:10px">
+        <button class="btn" id="batch-download" disabled style="flex:1;min-height:54px">Download all</button>
+        <button class="btn btn-primary" id="batch-share" disabled style="flex:1.3;min-height:54px">Share all</button>
+      </div>
+      <p class="note" id="batch-note" style="margin:0"></p>
+    </div>
+  </div>
+
   <div class="sheet-panel" data-tool="fcheck" data-no-hold hidden>
     <div class="sheet-head">
       <button class="icon-btn" data-cancel aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
@@ -1058,6 +1168,7 @@ fieldset:disabled{opacity:.4}
 </nav>
 
 <input type="file" id="file" accept="image/*,video/*,.avif,.heic,.heif,.webp,.mp4,.mov,.m4v,.webm" multiple hidden>
+<input type="file" id="file-batch" accept="image/*,.avif,.heic,.heif,.webp" multiple hidden>
 <input type="file" id="file-add" accept="video/*,.mp4,.mov,.m4v,.webm" multiple hidden>
 
 <script>
@@ -1067,7 +1178,7 @@ fieldset:disabled{opacity:.4}
    a. Constants
    ============================================================ */
 
-const APP_VERSION = '0.14.0';
+const APP_VERSION = '0.15.0';
 
 // Working-size ceiling. A Pixel 9 Pro XL default photo is 4080 x 3072 (12.5 MP);
 // anything up to that is edited at full resolution. Bigger images (50 MP mode,
@@ -2311,6 +2422,52 @@ core.renderAdjust = (src, o, g = null) => {
 /* Metadata. Encoders in Chrome do not normally write EXIF, but exports are
    still parsed byte by byte, anything that is not image data is removed, and
    the result is checked again before it is handed over. */
+/* Batch (v0.15.0, Gary 23/12/26): one set of settings run on many photos. Only the sizes
+   are worked out here, from the photo's own size, so each photo gets its own exact frame.
+   o = { shape: 'keep' | 'crop' | 'canvas', ratio (w / h), size: 'full' | a long edge in px |
+   'w1080' }. A crop is the largest centred box of the ratio; a canvas pads out to the ratio
+   with the photo centred. The size applies to the finished frame and never enlarges it.
+   Returns the crop box on the photo (or null), the size the photo part is scaled to (sw, sh),
+   the canvas (or null: W, H and where the photo sits) and the result's size (w, h). */
+core.BATCH_MAX = 50;            // photos in one batch, at most (the share target also takes 50)
+core.batchPlan = (w, h, o, maxPixels = Infinity) => {
+  const R = o.shape === 'keep' ? null : o.ratio;
+  let cw = w, ch = h, crop = null;
+  if (o.shape === 'crop' && R) {
+    const s = core.cropSnap(core.cropMaxRect(w, h, 0, R, 0), w, h);
+    crop = s; cw = s.W; ch = s.H;
+  }
+  const F = o.shape === 'canvas' && R ? core.padDims(cw, ch, R, 0) : { W: cw, H: ch };
+  let k = 1;
+  if (o.size === 'w1080') k = Math.min(1, 1080 / F.W);
+  else if (o.size > 0) k = Math.min(1, o.size / Math.max(F.W, F.H));
+  const kMax = core.padScale(F.W, F.H, maxPixels);
+  if (k >= 1 && kMax >= 1) {
+    const pad = F.W === cw && F.H === ch ? null : { W: F.W, H: F.H, ...core.padOffset(F.W, F.H, cw, ch, 0.5, 0.5) };
+    return { crop, sw: cw, sh: ch, pad, w: F.W, h: F.H };
+  }
+  // Exactly the size asked for (1080 wide is 1080 wide), unless the working limit is tighter.
+  const d = k <= kMax ? core.resizeDims(F.W, F.H, o.size === 'w1080' ? 'width' : 'long', o.size === 'w1080' ? 1080 : o.size)
+    : { w: Math.max(1, Math.round(F.W * kMax)), h: Math.max(1, Math.round(F.H * kMax)) };
+  const W = d.w, H = d.h;
+  if (F.W === cw && F.H === ch) return { crop, sw: W, sh: H, pad: null, w: W, h: H };
+  const sw = Math.min(W, Math.max(1, Math.round(cw * W / F.W))), sh = Math.min(H, Math.max(1, Math.round(ch * H / F.H)));
+  return { crop, sw, sh, pad: { W, H, ...core.padOffset(W, H, sw, sh, 0.5, 0.5) }, w: W, h: H };
+};
+
+// A file name for each result: the photo's own name with -retouch and the new extension,
+// numbered when two would clash.
+core.batchNames = (names, ext) => {
+  const used = new Set();
+  return names.map((n) => {
+    const base = String(n || 'photo').replace(/\.[^.\/]*$/, '').replace(/[\\/:*?"<>|]+/g, '_') || 'photo';
+    let name = base + '-retouch.' + ext, i = 2;
+    while (used.has(name.toLowerCase())) name = base + '-retouch-' + i++ + '.' + ext;
+    used.add(name.toLowerCase());
+    return name;
+  });
+};
+
 core.meta = {};
 
 core.meta.ascii = (b, at, n) => {
@@ -3714,6 +3871,12 @@ function fitView() {
 // opened; on the main view (and in Export, "Hold: original") it shows the original.
 function displayed() {
   const e = app.edits;
+  if (app.batch && app.tool === tools.batch) {             // a batch: the photo shown, with or without the settings
+    const pv = app.batch.pv;
+    if (!pv) return null;
+    if (app.holding) return { src: pv.photo, w: pv.photo.width, h: pv.photo.height, texts: [], which: 'before' };
+    return app.preview ? { ...app.preview, which: 'after' } : null;
+  }
   if (!e) return null;
   if (app.holding) {
     const orig = !app.tool || app.tool.holdOriginal;
@@ -4047,6 +4210,8 @@ async function openFile(file) {
 // when it is a video the other videos are joined on after it, as one Join step.
 async function openFiles(files) {
   if (!files.length) return false;
+  // Several photos make a batch (v0.15.0); several videos are joined, as before.
+  if (files.length > 1 && !core.video.isVideoFile(files[0].name, files[0].type)) return openBatch(files);
   const ok = await openFile(files[0]);
   const rest = files.slice(1);
   if (!ok || !rest.length) return ok;
@@ -5636,6 +5801,373 @@ $('#export-over').addEventListener('click', () => tools.export.overAsk());
 $('#export-over-cancel').addEventListener('click', () => tools.export.overSync());
 $('#export-over-go').addEventListener('click', () => tools.export.overGo());
 $('#btn-export').addEventListener('click', () => openTool(app.video ? 'vexport' : 'export'));
+
+/* ---------- Batch: one set of settings on many photos (v0.15.0, Gary 23/12/26) ---------- */
+
+// Picking or sharing several photos opens the Batch sheet. Its settings (shape and size,
+// the six Adjust sliders, skin smoothing, format) run on every photo in turn, each at its
+// own full size, and every result is kept in memory until it is shared or downloaded.
+// Spot, Text and the brushes are left out: where they go differs from photo to photo.
+// The stage shows one photo at a time with the settings on it, at screen size.
+const BATCH_SHARE_GROUP = 10;     // when the phone will not take every file in one share
+
+// The settings for one photo, in pixels: crop or pad, scale, skin, adjust, in that order.
+// The skin model is found once per photo shape and kept in cache (the preview's), so
+// moving a slider does not run the model again.
+async function batchRun(src, plan, s, cache = null) {
+  let img = src;
+  const swap = (n) => { if (img !== src) core.release(img); img = n; };
+  if (plan.crop) {
+    const c = plan.crop;
+    swap(core.renderCrop(img, { quarter: 0, flipH: false, flipV: false, theta: 0,
+      rect: { cx: c.L + c.W / 2 - img.width / 2, cy: c.T + c.H / 2 - img.height / 2, w: c.W, h: c.H } }));
+  }
+  if (img.width !== plan.sw || img.height !== plan.sh) swap(await core.renderResize(img, plan.sw, plan.sh));
+  let noSkin = false;
+  if (s.skinStrength > 0) {
+    const key = JSON.stringify(plan.crop) + ' ' + plan.sw + 'x' + plan.sh;
+    let m = cache && cache.skinKey === key ? cache.skin : null;
+    if (!m) {
+      const guide = core.bgGuide(img);
+      try {
+        const skin = await segmenter.skin(guide);
+        const model = core.bgModel(guide, skin);
+        m = { model, faceSize: core.skinFaceSize(skin.face, model.coverage, img.width, img.height) };
+      } finally { core.release(guide); }
+      if (cache) { cache.skinKey = key; cache.skin = m; }
+    }
+    if (m.model.found >= BG_MIN_PERSON) {
+      const W = img.width, H = img.height;
+      const a = core.bgFeather(core.bgGuided(img, W, H, m.model), W, H, core.SKIN_FEATHER);
+      swap(core.renderSmooth(img, a, W, H, { ...core.skinRadii(m.faceSize, 1), eps: core.SKIN_EPS,
+        strength: s.skinStrength / 100, texture: s.skinTexture / 100 }));
+    } else noSkin = true;
+  }
+  if (!core.adjNeutral(s.adj)) swap(core.renderAdjust(img, s.adj, core.adjTone(s.adj) ? core.adjGuide(img) : null));
+  if (plan.pad) swap(core.renderPad(img, { ...plan.pad, fill: s.fill === 'blur' ? 'blur' : 'colour', colour: s.fill === 'blur' ? '#000000' : s.fill, blur: 0.5 }, 1));
+  return { img, noSkin };
+}
+
+// Open a photo for the batch: EXIF turn applied, held to the working limit like Open does.
+async function batchDecode(file) {
+  let bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const fit = core.fitWithin(bmp.width, bmp.height, MAX_WORKING_PIXELS);
+  if (fit.scaled) {
+    const small = await createImageBitmap(bmp, { resizeWidth: fit.w, resizeHeight: fit.h, resizeQuality: 'high' });
+    bmp.close();
+    bmp = small;
+  }
+  return { bmp, scaled: fit.scaled };
+}
+
+async function openBatch(files) {
+  const photos = files.filter((f) => !core.video.isVideoFile(f.name, f.type) && !RAW_EXT.test(f.name || ''));
+  const left = files.length - photos.length;
+  if (!photos.length) { notify('None of those files is a photo retouch can open.', 'fail', { sticky: true, id: 'open' }); return false; }
+  if (photos.length === 1) {
+    const ok = await openFile(photos[0]);
+    if (ok && left) notify('Only the photo was opened. Several files can be opened together when they are all videos, to join them, or all photos, as a batch.', 'watch', { id: 'add' });
+    return ok;
+  }
+  if (app.tool) closeTool();
+  closeVideo();
+  if (app.edits) { app.edits.dispose(); app.edits = null; }
+  app.source = null;
+  afterHistoryChange();
+  const extra = photos.length - core.BATCH_MAX;
+  app.batch = { files: photos.slice(0, core.BATCH_MAX), i: 0, pv: null, results: null };
+  if (left || extra > 0) {
+    notify((extra > 0 ? 'A batch takes ' + core.BATCH_MAX + ' photos at most, so the last ' + extra + ' were left out. ' : '')
+      + (left ? left + (left > 1 ? ' files were' : ' file was') + ' not a photo and left out.' : ''), 'watch', { id: 'batch-left', sticky: true });
+  }
+  openTool('batch');
+  return true;
+}
+
+tools.batch = {
+  always: true,
+  s: { shape: 'keep', ratio: '4:5', fill: '#FFFFFF', size: 'full', adj: { ...core.ADJ_NEUTRAL }, skinStrength: 0, skinTexture: 35, format: 'jpeg', quality: 92 },
+  open() {
+    if (!app.batch) { closeTool(); return; }
+    $('#empty').hidden = true;
+    document.body.removeAttribute('data-empty');
+    ratioChips($('#batch-ratios'), ['1:1', '4:5', '1.91:1', '9:16', '3:4'], (id) => this.set({ ratio: id }));
+    this.tab('size');
+    this.sync();
+    this.load(app.batch.i);
+  },
+  close() {
+    this.ticket = (this.ticket || 0) + 1;
+    const b = app.batch;
+    if (b && b.pv) core.release(b.pv.photo);
+    app.batch = null;
+    wake.off();
+    const old = document.querySelector('.notice[data-id="batch-left"]'); if (old) old.remove();
+    $('#empty').hidden = !!(app.edits || app.video);
+    document.body.toggleAttribute('data-empty', !(app.edits || app.video));
+  },
+  tab(id) {
+    for (const b of $$('[data-batch-tab]')) b.setAttribute('aria-selected', b.dataset.batchTab === id ? 'true' : 'false');
+    for (const p of $$('[data-batch-panel]')) p.hidden = p.dataset.batchPanel !== id;
+  },
+  // The photo shown on the stage, at screen size, with its full size kept for the figures.
+  async load(i) {
+    const b = app.batch; if (!b || this.running) return;
+    const ticket = (this.ticket = (this.ticket || 0) + 1);
+    b.i = i;
+    if (b.pv) { core.release(b.pv.photo); b.pv = null; }
+    if (app.preview && app.preview.src) core.release(app.preview.src);
+    app.preview = null;
+    this.sync();
+    busy(true, 'Opening');
+    try {
+      await nextFrame();
+      let got;
+      try { got = await batchDecode(b.files[i]); } catch (err) {
+        if (ticket !== this.ticket) return;
+        $('#batch-out').textContent = 'Photo ' + (i + 1) + ' of ' + b.files.length + ': Chrome cannot open it; it will be left out.';
+        requestDraw();
+        return;
+      }
+      if (ticket !== this.ticket) { got.bmp.close(); return; }
+      const { bmp } = got;
+      const screen = Math.max(view.cssW, view.cssH) * view.dpr;
+      const k = Math.min(1, Math.min(BG_PREVIEW_LONG, Math.max(512, screen)) / Math.max(bmp.width, bmp.height));
+      const W = Math.max(1, Math.round(bmp.width * k)), H = Math.max(1, Math.round(bmp.height * k));
+      const photo = core.makeCanvas(W, H), ctx = photo.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bmp, 0, 0, W, H);
+      b.pv = { i, photo, fullW: bmp.width, fullH: bmp.height };
+      bmp.close();
+    } finally { busy(false); }
+    await this.render();
+  },
+  options() { const s = this.s; return { shape: s.shape, ratio: RATIOS.find((x) => x.id === s.ratio).r, size: s.size === 'full' || s.size === 'w1080' ? s.size : +s.size }; },
+  // Redraw the preview with the settings; at most one at a time, the latest wins.
+  async render() {
+    const b = app.batch; if (!b || !b.pv) return;
+    if (this.rendering) { this.again = true; return; }
+    this.rendering = true;
+    try {
+      do {
+        this.again = false;
+        const pv = b.pv, s = this.s;
+        const plan = core.batchPlan(pv.photo.width, pv.photo.height, { ...this.options(), size: 'full' });
+        let out;
+        if (s.skinStrength > 0 && !(pv.skinKey === JSON.stringify(plan.crop) + ' ' + plan.sw + 'x' + plan.sh)) busy(true, segmenter.promise || segmenter.skinOverride ? 'Finding the skin' : 'Loading model');
+        else busy(true, 'Working');
+        try {
+          await nextFrame();
+          out = await batchRun(pv.photo, plan, s, pv);
+        } catch (err) {
+          notify('The preview failed: ' + shortError(err), 'fail', { id: 'batch', sticky: true });
+          return;
+        } finally { busy(false); }
+        if (app.batch !== b || b.pv !== pv || app.tool !== this) { if (out.img !== pv.photo) core.release(out.img); return; }
+        const old = app.preview;
+        let shown = out.img;
+        if (shown === pv.photo) {                 // nothing changes it: show a copy, since the preview is released on its own
+          shown = core.makeCanvas(pv.photo.width, pv.photo.height);
+          shown.getContext('2d').drawImage(pv.photo, 0, 0);
+        }
+        app.preview = { src: shown, w: plan.w, h: plan.h, texts: [] };
+        if (old && old.src) core.release(old.src);
+        pv.noSkin = out.noSkin;
+        view.fitMode = true;
+        fitView();
+        requestDraw();
+        this.status();
+      } while (this.again);
+    } finally { this.rendering = false; }
+  },
+  queue() {
+    if (this.queued) return;
+    this.queued = true;
+    requestAnimationFrame(() => { this.queued = false; this.render(); });
+  },
+  set(patch) {
+    if (this.running) { this.sync(); return; }
+    Object.assign(this.s, patch);
+    this.stale();
+    this.sync();
+    this.queue();
+  },
+  setAdj(key, v) { if (this.running) { this.sync(); return; } this.s.adj = { ...this.s.adj, [key]: key === 'exposure' ? Math.round(v * 100) / 100 : Math.round(v) }; this.stale(); this.sync(); this.queue(); },
+  // Settings changed after a run: the results no longer match them.
+  stale() {
+    const b = app.batch;
+    if (b && b.results) { b.results = null; b.note = 'Settings changed. Tap ✓ to run the batch again.'; }
+  },
+  status() {
+    const b = app.batch; if (!b) return;
+    const n = b.files.length, pv = b.pv;
+    let t = 'Photo ' + (b.i + 1) + ' of ' + n;
+    if (pv) { const p = core.batchPlan(pv.fullW, pv.fullH, this.options(), MAX_WORKING_PIXELS); t += ' · ' + fmtDims(p.w, p.h); }
+    if (pv && pv.noSkin && this.s.skinStrength > 0) t += ' · no skin found';
+    $('#batch-out').textContent = t;
+  },
+  sync() {
+    const s = this.s, b = app.batch;
+    setPressed($$('[data-batch-shape]'), (x) => x.dataset.batchShape === s.shape);
+    $('#batch-ratios').hidden = s.shape === 'keep';
+    $('#batch-fill-row').hidden = s.shape !== 'canvas';
+    setPressed($$('#batch-ratios .chip'), (x) => x.dataset.ratio === s.ratio);
+    setPressed($$('[data-batch-fill]'), (x) => x.dataset.batchFill === s.fill);
+    setPressed($$('[data-batch-size]'), (x) => x.dataset.batchSize === String(s.size));
+    for (const key of ADJ_KEYS) {
+      const v = s.adj[key];
+      $('#batch-' + key).value = String(v);
+      $('#batch-' + key + '-out').textContent = adjLabel(key, v);
+      $('[data-batch-adj-reset="' + key + '"]').toggleAttribute('data-changed', !!v);
+    }
+    $('#batch-skin-strength').value = String(s.skinStrength);
+    $('#batch-skin-strength-out').textContent = s.skinStrength ? s.skinStrength + ' %' : 'Off';
+    $('#batch-skin-texture').value = String(s.skinTexture);
+    $('#batch-skin-texture-out').textContent = s.skinTexture + ' %';
+    setPressed($$('[data-batch-format]'), (x) => x.dataset.batchFormat === s.format);
+    $('#batch-quality-row').hidden = s.format === 'png';
+    $('#batch-quality').value = String(s.quality);
+    $('#batch-quality-out').textContent = String(s.quality);
+    if (!b) return;
+    const n = b.files.length, r = b.results;
+    $('#batch-prev').disabled = b.i <= 0;
+    $('#batch-next').disabled = b.i >= n - 1;
+    $('#batch-which').textContent = (b.i + 1) + ' / ' + n + ' · ' + (b.files[b.i].name || 'photo');
+    $('#batch-count').textContent = String(n);
+    $('#batch-done').textContent = r ? String(r.files.length) : '0';
+    $('#batch-bytes').textContent = r ? fmtBytes(r.files.reduce((a, f) => a + f.size, 0)) : '';
+    $('#batch-download').disabled = !r || !r.files.length;
+    $('#batch-share').disabled = !r || !r.files.length;
+    $('#batch-share').hidden = !navigator.share;
+    if (r && r.groups) {
+      const from = r.shared + 1, to = Math.min(r.files.length, r.shared + BATCH_SHARE_GROUP);
+      $('#batch-share').textContent = from > r.files.length ? 'All shared' : 'Share ' + from + (to > from ? ' to ' + to : '');
+      if (from > r.files.length) $('#batch-share').disabled = true;
+    } else $('#batch-share').textContent = 'Share all';
+    $('#batch-note').textContent = b.note || (r ? '' : 'Tap ✓ to run these settings on all ' + n + ' photos.');
+    this.status();
+  },
+  // Run the settings on every photo at full size, one at a time.
+  async run() {
+    const b = app.batch; if (!b || app.busyCount > 0 || this.running) return;
+    const s = { ...this.s, adj: { ...this.s.adj } }, o = this.options(), f = FORMATS[s.format];
+    const ticket = this.ticket;
+    const names = core.batchNames(b.files.map((x) => x.name), f.ext);
+    const files = [], failed = [], noSkin = [], asPng = [];
+    let scaled = 0;
+    const t0 = performance.now();
+    b.results = null; b.note = '';
+    this.tab('save');
+    this.sync();
+    wake.on();
+    this.running = true;
+    busy(true, 'Batch 1 of ' + b.files.length);
+    try {
+      for (let i = 0; i < b.files.length; i++) {
+        if (app.batch !== b || this.ticket !== ticket) return;
+        $('#busy').textContent = 'Batch ' + (i + 1) + ' of ' + b.files.length;
+        $('#batch-done').textContent = String(i);
+        await nextFrame();
+        const file = b.files[i];
+        let got = null, out = null;
+        try {
+          got = await batchDecode(file);
+          if (got.scaled) scaled++;
+          const plan = core.batchPlan(got.bmp.width, got.bmp.height, o, MAX_WORKING_PIXELS);
+          out = await batchRun(got.bmp, plan, s);
+          if (out.noSkin) noSkin.push(file.name);
+          let fmt = s.format;
+          // A JPEG cannot hold transparency; only a PNG, WebP or AVIF photo can bring any.
+          if (fmt === 'jpeg' && !/jpe?g/i.test(file.type || file.name || '') && core.hasTransparency(out.img)) { fmt = 'png'; asPng.push(file.name); }
+          const base = names[i].replace(/\.[^.]*$/, '');
+          const r = await encodeImage(out.img, fmt, s.quality / 100, base);
+          files.push(r.file);
+        } catch (err) {
+          failed.push((file.name || 'photo') + ' (' + shortError(err) + ')');
+        } finally {
+          if (out && out.img !== (got && got.bmp)) core.release(out.img);
+          if (got) got.bmp.close();
+        }
+      }
+    } finally {
+      this.running = false;
+      busy(false);
+      wake.off();
+    }
+    if (app.batch !== b) return;
+    b.results = { files, shared: 0, groups: false };
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    const bits = [];
+    if (scaled) bits.push(scaled + ' scaled to the ' + (MAX_WORKING_PIXELS / 1e6).toFixed(1) + ' MP working limit first');
+    if (noSkin.length) bits.push(noSkin.length + ' with no skin found, left unsmoothed');
+    if (asPng.length) bits.push(asPng.length + ' with transparent areas saved as PNG');
+    if (failed.length) bits.push(failed.length + ' could not be done: ' + failed.join('; '));
+    b.note = (bits.length ? bits.join('. ') + '. ' : '') + 'Metadata stripped from every file.';
+    notify('Batch done: ' + files.length + ' of ' + b.files.length + ' photos in ' + secs + ' s, ' + fmtBytes(files.reduce((a, x) => a + x.size, 0)) + '. Share all or Download all to keep them.',
+      failed.length ? 'watch' : 'pass', { id: 'batch', timeout: 10000 });
+    this.sync();
+  },
+  download() {
+    const r = app.batch && app.batch.results; if (!r || !r.files.length) return;
+    r.files.forEach((f, i) => setTimeout(() => {
+      const url = URL.createObjectURL(f);
+      const a = document.createElement('a');
+      a.href = url; a.download = f.name;
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }, i * 300));
+    notify('Saving ' + r.files.length + (r.files.length > 1 ? ' files' : ' file') + ' to Downloads. Metadata stripped: no EXIF, XMP, IPTC, GPS or text chunks.', 'pass', { id: 'batch', timeout: 8000 });
+  },
+  // All files in one share where the phone takes them; otherwise groups of ten, one tap each.
+  async share() {
+    const r = app.batch && app.batch.results; if (!r || !r.files.length) return;
+    if (!r.groups && !(navigator.canShare && navigator.canShare({ files: r.files }))) r.groups = true;
+    const part = r.groups ? r.files.slice(r.shared, r.shared + BATCH_SHARE_GROUP) : r.files;
+    if (!part.length) return;
+    if (!navigator.canShare || !navigator.canShare({ files: part })) {
+      notify('This browser cannot share these files. Use Download all instead.', 'watch', { id: 'batch' });
+      this.sync();
+      return;
+    }
+    try {
+      await navigator.share({ files: part });
+      if (r.groups) r.shared += part.length;
+      notify('Shared ' + part.length + (part.length > 1 ? ' files' : ' file') + '. Metadata stripped: no EXIF, XMP, IPTC, GPS or text chunks.', 'pass', { id: 'batch', timeout: 8000 });
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      if (!r.groups && r.files.length > BATCH_SHARE_GROUP) {
+        r.groups = true;
+        notify('The phone would not take ' + r.files.length + ' files in one share. Share them ' + BATCH_SHARE_GROUP + ' at a time.', 'watch', { id: 'batch', sticky: true });
+      } else notify('Sharing failed: ' + shortError(err), 'fail', { id: 'batch' });
+    }
+    this.sync();
+  },
+};
+for (const b of $$('[data-batch-tab]')) b.addEventListener('click', () => tools.batch.tab(b.dataset.batchTab));
+for (const b of $$('[data-batch-shape]')) b.addEventListener('click', () => tools.batch.set({ shape: b.dataset.batchShape }));
+for (const b of $$('[data-batch-fill]')) b.addEventListener('click', () => tools.batch.set({ fill: b.dataset.batchFill }));
+for (const b of $$('[data-batch-size]')) b.addEventListener('click', () => tools.batch.set({ size: b.dataset.batchSize }));
+for (const el of $$('[data-batch-adj]')) el.addEventListener('input', () => tools.batch.setAdj(el.dataset.batchAdj, +el.value));
+for (const el of $$('[data-batch-adj-reset]')) el.addEventListener('click', (e) => { e.preventDefault(); tools.batch.setAdj(el.dataset.batchAdjReset, 0); });
+// Skin redraws when the finger lifts: each redraw smooths the whole preview.
+$('#batch-skin-strength').addEventListener('input', (e) => { tools.batch.s.skinStrength = +e.target.value; tools.batch.sync(); });
+$('#batch-skin-strength').addEventListener('change', (e) => tools.batch.set({ skinStrength: +e.target.value }));
+$('#batch-skin-texture').addEventListener('input', (e) => { tools.batch.s.skinTexture = +e.target.value; tools.batch.sync(); });
+$('#batch-skin-texture').addEventListener('change', (e) => tools.batch.set({ skinTexture: +e.target.value }));
+for (const b of $$('[data-batch-format]')) b.addEventListener('click', () => tools.batch.set({ format: b.dataset.batchFormat }));
+$('#batch-quality').addEventListener('input', (e) => { $('#batch-quality-out').textContent = e.target.value; });
+$('#batch-quality').addEventListener('change', (e) => tools.batch.set({ quality: +e.target.value }));
+$('#batch-prev').addEventListener('click', () => { const b = app.batch; if (b && b.i > 0) tools.batch.load(b.i - 1); });
+$('#batch-next').addEventListener('click', () => { const b = app.batch; if (b && b.i < b.files.length - 1) tools.batch.load(b.i + 1); });
+$('#batch-run').addEventListener('click', () => tools.batch.run());
+$('#batch-download').addEventListener('click', () => tools.batch.download());
+$('#batch-share').addEventListener('click', () => tools.batch.share());
+$('#file-batch').addEventListener('change', (e) => {
+  const files = Array.from(e.target.files || []);
+  e.target.value = '';
+  if (files.length) openBatch(files);
+});
+$('#btn-batch-empty').addEventListener('click', () => $('#file-batch').click());
 
 /* ---------- Video ---------- */
 

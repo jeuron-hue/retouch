@@ -5468,6 +5468,230 @@ test('video export: the small window shows the progress, and the sheet says what
   await b.ctx.close();
 });
 
+/* ---------- Batch (v0.15.0) ---------- */
+
+test('batch core: sizes for keep, crop and canvas, never larger, names', async () => {
+  const { ctx, page } = await newApp();
+  const r = await page.evaluate(() => {
+    const P = retouch.core.batchPlan, M = retouch.MAX_WORKING_PIXELS;
+    return {
+      keep: P(4000, 3000, { shape: 'keep', ratio: 1, size: 'full' }, M),
+      keepLong: P(3000, 4000, { shape: 'keep', ratio: 1, size: 2560 }, M),
+      small: P(100, 80, { shape: 'keep', ratio: 1, size: 1920 }, M),
+      crop: P(4000, 3000, { shape: 'crop', ratio: 4 / 5, size: 'full' }, M),
+      crop1080: P(4000, 3000, { shape: 'crop', ratio: 4 / 5, size: 'w1080' }, M),
+      canvas: P(4000, 3000, { shape: 'canvas', ratio: 1, size: 1920 }, M),
+      canvasFull: P(400, 300, { shape: 'canvas', ratio: 1, size: 'full' }, M),
+      canvasTall: P(300, 400, { shape: 'canvas', ratio: 1, size: 'full' }, M),
+      tall: P(4080, 3072, { shape: 'canvas', ratio: 9 / 16, size: 'full' }, M),
+      same: P(1000, 800, { shape: 'canvas', ratio: 1000 / 800, size: 'full' }, M),
+      names: retouch.core.batchNames(['PXL_1.jpg', 'pxl_1.png', 'a/b.webp', '', 'x.y.jpeg'], 'jpg'),
+    };
+  });
+  const eq = (a, b, m) => assert(JSON.stringify(a) === JSON.stringify(b), m + ': ' + JSON.stringify(a));
+  eq(r.keep, { crop: null, sw: 4000, sh: 3000, pad: null, w: 4000, h: 3000 }, 'keep, full size');
+  eq([r.keepLong.w, r.keepLong.h, r.keepLong.sw, r.keepLong.sh], [1920, 2560, 1920, 2560], 'long edge 2560');
+  eq([r.small.w, r.small.h], [100, 80], 'never larger');
+  eq(r.crop.crop, { L: 800, T: 0, W: 2400, H: 3000 }, 'centred 4:5 crop');
+  eq([r.crop.w, r.crop.h], [2400, 3000], 'crop size');
+  eq([r.crop1080.w, r.crop1080.h, r.crop1080.sw, r.crop1080.sh], [1080, 1350, 1080, 1350], '1080 wide exactly');
+  eq([r.canvas.w, r.canvas.h, r.canvas.sw, r.canvas.sh, r.canvas.pad.x, r.canvas.pad.y], [1920, 1920, 1920, 1440, 0, 240], 'canvas 1:1 at 1920');
+  eq([r.canvasFull.w, r.canvasFull.h, r.canvasFull.pad.x, r.canvasFull.pad.y], [400, 400, 0, 50], 'canvas at full size');
+  eq([r.canvasTall.w, r.canvasTall.h, r.canvasTall.pad.x, r.canvasTall.pad.y], [400, 400, 50, 0], 'canvas at full size, tall photo');
+  assert(r.tall.w * r.tall.h <= 4080 * 3072 && Math.abs(r.tall.w / r.tall.h - 9 / 16) < 0.002 && r.tall.sw === r.tall.w, 'tall canvas kept under the working limit: ' + JSON.stringify(r.tall));
+  assert(r.same.pad === null, 'a canvas of the photo\'s own shape adds nothing');
+  eq(r.names, ['PXL_1-retouch.jpg', 'pxl_1-retouch-2.jpg', 'a_b-retouch.jpg', 'photo-retouch.jpg', 'x.y-retouch.jpg'], 'names');
+  await ctx.close();
+}, { core: true });
+
+// Three small photos of different shapes and colours, plus a file Chrome cannot open.
+const batchFiles = () => [
+  { name: 'one.png', mimeType: 'image/png', buffer: makePng(400, 300, null, [], { flat: [200, 40, 40] }) },
+  { name: 'two.png', mimeType: 'image/png', buffer: makePng(300, 400, null, [], { flat: [40, 200, 40] }) },
+  { name: 'three.png', mimeType: 'image/png', buffer: plantPngMetadata(makePng(500, 500, null, [], { flat: [40, 40, 200] })) },
+];
+const SHARE_INIT = () => {
+  window.__shares = [];
+  window.__shareMax = 100;
+  navigator.canShare = (d) => !!(d && d.files && d.files.length <= window.__shareMax);
+  navigator.share = async (d) => {
+    const out = [];
+    for (const f of d.files) out.push({ name: f.name, type: f.type, bytes: Array.from(new Uint8Array(await f.arrayBuffer())) });
+    window.__shares.push(out);
+  };
+};
+async function batchOpen(page, files) {
+  await page.setInputFiles('#file', files);
+  await page.waitForFunction(() => retouch.app.tool === retouch.tools.batch && retouch.app.batch.pv && retouch.app.preview && retouch.app.busyCount === 0);
+}
+async function batchRun(page) {
+  await page.click('#batch-run');
+  await page.waitForFunction(() => retouch.app.batch.results && !retouch.tools.batch.running, null, { timeout: 60000 });
+}
+const decodeShared = (page, list) => page.evaluate(async (list) => {
+  const out = [];
+  for (const f of list) {
+    const b = await createImageBitmap(new Blob([new Uint8Array(f.bytes)], { type: f.type }));
+    out.push({ name: f.name, w: b.width, h: b.height, centre: retouch.readPixels(b, b.width >> 1, b.height >> 1, 1, 1), corner: retouch.readPixels(b, 0, 0, 1, 1) });
+  }
+  return out;
+}, list);
+
+test('batch: several photos open the Batch sheet; one setting runs on all; shared files are stripped', async () => {
+  const { ctx, page } = await newApp({ init: SHARE_INIT });
+  await batchOpen(page, batchFiles());
+  assert(!(await page.evaluate(() => retouch.app.edits)), 'no single photo open');
+  assert(await page.isVisible('.sheet-panel[data-tool="batch"]') && await page.isHidden('#empty'), 'sheet over the stage');
+  assert(/^Photo 1 of 3 · 400 × 300$/.test(await page.textContent('#batch-out')), 'status ' + await page.textContent('#batch-out'));
+  assert(/1 \/ 3 · one\.png/.test(await page.textContent('#batch-which')), 'which ' + await page.textContent('#batch-which'));
+  // Canvas 1:1 in black, 1080 wide... on photos smaller than that, so never larger.
+  await page.click('[data-batch-shape="canvas"]');
+  await page.click('#batch-ratios [data-ratio="1:1"]');
+  await page.click('[data-batch-fill="#000000"]');
+  await page.waitForFunction(() => retouch.app.preview && retouch.app.preview.w === retouch.app.preview.h && retouch.app.busyCount === 0);
+  assert(/400 × 400/.test(await page.textContent('#batch-out')), 'status shows the result size: ' + await page.textContent('#batch-out'));
+  await page.click('#batch-next');
+  await page.waitForFunction(() => retouch.app.batch.i === 1 && retouch.app.batch.pv && retouch.app.busyCount === 0);
+  assert(await page.isDisabled('#batch-run') === false, 'run enabled');
+  await batchRun(page);
+  assert(await page.isVisible('[data-batch-panel="save"]'), 'the Save tab shows after a run');
+  assert((await page.textContent('#batch-done')) === '3', 'three done');
+  await page.click('#batch-share');
+  await page.waitForFunction(() => window.__shares.length === 1);
+  const shared = await page.evaluate(() => window.__shares[0]);
+  assert(shared.length === 3, 'one share with all three: ' + shared.length);
+  for (const f of shared) {
+    assert(f.type === 'image/jpeg', f.name + ' is a JPEG');
+    const left = findImageMetadata(Buffer.from(f.bytes));
+    assert(left.length === 0, f.name + ' carries ' + left);
+  }
+  const got = await decodeShared(page, shared);
+  const want = [['one-retouch.jpg', 400, [200, 40, 40]], ['two-retouch.jpg', 400, [40, 200, 40]], ['three-retouch.jpg', 500, [40, 40, 200]]];
+  got.forEach((g, i) => {
+    assert(g.name === want[i][0] && g.w === want[i][1] && g.h === want[i][1], 'result ' + JSON.stringify(g));
+    samePx(g.centre, want[i][2], 6, g.name + ' centre');
+    if (i < 2) samePx(g.corner, [0, 0, 0], 6, g.name + ' black canvas');
+  });
+  // Download all gives every file.
+  const dls = [];
+  page.on('download', (d) => dls.push(d.suggestedFilename()));
+  await page.click('#batch-download');
+  await page.waitForFunction(() => true);
+  for (let i = 0; i < 40 && dls.length < 3; i++) await page.waitForTimeout(100);
+  assert(dls.length === 3 && dls.includes('two-retouch.jpg'), 'downloads ' + dls);
+  // A change after the run drops the results until it runs again.
+  await page.click('[data-batch-tab="size"]');
+  await page.click('[data-batch-shape="keep"]');
+  assert(await page.isDisabled('#batch-share') && /Settings changed/.test(await page.textContent('#batch-note')), 'stale results dropped');
+  // Closing goes back to the empty screen.
+  await page.click('.sheet-panel[data-tool="batch"] [data-cancel]');
+  assert(await page.isVisible('#empty') && !(await page.evaluate(() => retouch.app.batch)), 'closed');
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
+test('batch: crop, size, Adjust and format apply to every photo; HOLD shows the photo as it is', async () => {
+  const { ctx, page } = await newApp({ init: SHARE_INIT });
+  const grad = (w, h) => makePng(w, h, (x, y) => [Math.round(x * 255 / (w - 1)), 100, 100, 255]);
+  await batchOpen(page, [{ name: 'wide.png', mimeType: 'image/png', buffer: grad(600, 400) }, { name: 'tall.png', mimeType: 'image/png', buffer: grad(400, 600) }]);
+  await page.click('[data-batch-shape="crop"]');
+  await page.click('#batch-ratios [data-ratio="1:1"]');
+  await page.click('[data-batch-size="w1080"]');
+  await page.click('[data-batch-tab="light"]');
+  await page.fill('#batch-exposure', '1'); await page.dispatchEvent('#batch-exposure', 'input');
+  await page.click('[data-batch-tab="save"]');
+  await page.click('[data-batch-format="webp"]');
+  await page.waitForFunction(() => retouch.app.busyCount === 0 && !retouch.tools.batch.rendering);
+  // The preview is the setting on the photo shown; holding shows the photo itself.
+  const pv = await page.evaluate(() => [retouch.app.preview.w, retouch.app.preview.h, retouch.readPixels(retouch.app.preview.src, 200, 200, 1, 1)]);
+  assert(pv[0] === 400 && pv[1] === 400 && pv[2][1] > 130, 'preview cropped and brighter: ' + JSON.stringify(pv));
+  const hold = await page.$('.sheet-panel[data-tool="batch"] [data-hold]');
+  const bb = await hold.boundingBox();
+  await page.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(50);
+  assert((await page.evaluate(() => retouch.app.showing)) === 'before', 'hold shows before');
+  await page.mouse.up();
+  await batchRun(page);
+  await page.click('#batch-share');
+  await page.waitForFunction(() => window.__shares.length === 1);
+  const shared = await page.evaluate(() => window.__shares[0]);
+  const got = await decodeShared(page, shared);
+  for (const g of got) {
+    assert(/\.webp$/.test(g.name) && g.w === 400 && g.h === 400, 'square crop, never larger than the photo: ' + JSON.stringify(g));
+    assert(g.centre[1] > 130, 'exposure +1 brightened ' + g.name + ': ' + g.centre);
+  }
+  for (const f of shared) assert(f.type === 'image/webp' && findImageMetadata(Buffer.from(f.bytes)).length === 0, f.name + ' clean WebP');
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
+test('batch: a photo that cannot be opened is left out and named; more than the phone takes is shared ten at a time', async () => {
+  const { ctx, page } = await newApp({ init: [SHARE_INIT, () => { window.__shareMax = 10; }] });
+  const files = [];
+  for (let i = 0; i < 12; i++) files.push({ name: 'p' + i + '.png', mimeType: 'image/png', buffer: makePng(40 + i, 30, null, [], { flat: [i * 20, 50, 50] }) });
+  files.splice(3, 0, { name: 'broken.heic', mimeType: 'image/heic', buffer: Buffer.from('not a photo') });
+  await batchOpen(page, files);
+  await batchRun(page);
+  assert((await page.textContent('#batch-done')) === '12', 'twelve done');
+  assert(/1 could not be done: broken\.heic/.test(await page.textContent('#batch-note')), 'note ' + await page.textContent('#batch-note'));
+  assert((await page.textContent('#batch-share')) === 'Share all', 'first try is all at once');
+  await page.click('#batch-share');
+  await page.waitForFunction(() => /^Share 1 to 10$/.test(document.querySelector('#batch-share').textContent) || window.__shares.length);
+  // canShare says no for 12, so it goes to groups straight away.
+  const n1 = await page.evaluate(() => window.__shares.map((s) => s.length));
+  assert(JSON.stringify(n1) === '[10]', 'first group of ten: ' + JSON.stringify(n1));
+  assert((await page.textContent('#batch-share')) === 'Share 11 to 12', 'button names the next group: ' + await page.textContent('#batch-share'));
+  await page.click('#batch-share');
+  await page.waitForFunction(() => window.__shares.length === 2);
+  assert((await page.evaluate(() => window.__shares[1].map((f) => f.name))).join() === 'p10-retouch.jpg,p11-retouch.jpg', 'second group');
+  assert((await page.textContent('#batch-share')) === 'All shared' && await page.isDisabled('#batch-share'), 'all shared');
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
+test('batch: skin smoothing runs on each photo by itself; a photo with no skin is left alone', async () => {
+  const { ctx, page } = await newApp({ init: [SHARE_INIT, BG_INIT] });
+  await page.evaluate(() => window.__fakeSkin([200, 150, 130], 80));
+  await batchOpen(page, [{ name: 'face.png', mimeType: 'image/png', buffer: skinPng() }, { name: 'sky.png', mimeType: 'image/png', buffer: makePng(300, 200, null, [], { flat: [60, 90, 160] }) }]);
+  await page.click('[data-batch-tab="skin"]');
+  await page.fill('#batch-skin-strength', '100'); await page.dispatchEvent('#batch-skin-strength', 'change');
+  await page.waitForFunction(() => retouch.app.busyCount === 0 && !retouch.tools.batch.rendering && retouch.tools.batch.s.skinStrength === 100);
+  await page.click('[data-batch-tab="save"]');
+  await page.click('[data-batch-format="png"]');
+  await batchRun(page);
+  assert(/1 with no skin found/.test(await page.textContent('#batch-note')), 'note ' + await page.textContent('#batch-note'));
+  await page.click('#batch-share');
+  await page.waitForFunction(() => window.__shares.length === 1);
+  const r = await page.evaluate(async () => {
+    const out = [];
+    for (const f of window.__shares[0]) out.push(retouch.readPixels(await createImageBitmap(new Blob([new Uint8Array(f.bytes)], { type: f.type }))));
+    return out;
+  });
+  const orig = await page.evaluate(async (b) => retouch.readPixels(await createImageBitmap(new Blob([new Uint8Array(b)], { type: 'image/png' }))), Array.from(skinPng()));
+  // Spot depth in green at (150, 110), as in the skin tool's own test.
+  const depth = (d) => { const G = (x, y) => d[(y * 300 + x) * 4 + 1]; let ring = 0, rn = 0, cen = 0, cn = 0;
+    for (let y = 95; y <= 125; y++) for (let x = 135; x <= 165; x++) { const q = Math.hypot(x - 150, y - 110); if (q >= 10 && q <= 14) { ring += G(x, y); rn++; } if (q <= 1.5) { cen += G(x, y); cn++; } }
+    return ring / rn - cen / cn; };
+  assert(depth(r[0]) <= 0.65 * depth(orig), 'spot faded: ' + depth(orig).toFixed(1) + ' to ' + depth(r[0]).toFixed(1));
+  samePx(r[1].slice(0, 4), [60, 90, 160, 255], 0, 'the sky photo is unchanged');
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
+test('batch: one photo picked opens as usual; the Batch photos button takes several', async () => {
+  const { ctx, page } = await newApp();
+  assert(await page.isVisible('#btn-batch-empty'), 'button on the empty screen');
+  await page.setInputFiles('#file-batch', [batchFiles()[0]]);
+  await page.waitForFunction(() => retouch.app.edits && retouch.app.busyCount === 0);
+  assert(!(await page.evaluate(() => retouch.app.tool)), 'a single photo opens for editing');
+  await page.setInputFiles('#file-batch', batchFiles());
+  await page.waitForFunction(() => retouch.app.tool === retouch.tools.batch && retouch.app.batch.pv && retouch.app.busyCount === 0);
+  assert(!(await page.evaluate(() => retouch.app.edits)), 'the open photo was put away');
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
 /* ---------- Runner ---------- */
 
 (async () => {
