@@ -3215,6 +3215,31 @@ test('adjust: the sheet previews, applies one step, keeps the text, undoes; a na
   await ctx.close();
 });
 
+test('tools open on the whole photo, after a zoom or a pan too', async () => {
+  const { ctx, page } = await newApp();
+  await load(page, gradient());
+  for (const kind of ['zoom', 'pan']) {
+    for (const tool of ['resize', 'adjust']) {
+      await page.evaluate((kind) => {
+        const v = retouch.view; v.fitMode = false;
+        if (kind === 'zoom') { v.scale *= 3; v.tx -= 200; v.ty -= 150; } else { v.tx += 90; v.ty -= 60; }
+        retouch.draw();
+      }, kind);
+      await page.click('[data-open-tool="' + tool + '"]');
+      const r = await page.evaluate(() => {
+        const v = retouch.view, c = retouch.app.edits.current;
+        const s = Math.min((v.cssW - 24) / c.width, (v.cssH - 24) / c.height);
+        return { fit: v.fitMode, scale: v.scale, want: s, tx: v.tx, wantTx: (v.cssW - c.width * s) / 2, ty: v.ty, wantTy: (v.cssH - c.height * s) / 2 };
+      });
+      assert(r.fit && Math.abs(r.scale - r.want) < 1e-6 && Math.abs(r.tx - r.wantTx) < 1e-6 && Math.abs(r.ty - r.wantTy) < 1e-6,
+        kind + ' then ' + tool + ': ' + JSON.stringify(r));
+      await page.click('.sheet-panel[data-tool="' + tool + '"] [data-cancel]');
+    }
+  }
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
 /* ---------- Video phase V1: check, open, trim, sound, export ---------- */
 
 // In the page: build a synthetic clip with WebCodecs and the app's own Mediabunny.
