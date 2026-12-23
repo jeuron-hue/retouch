@@ -2438,9 +2438,10 @@ core.batchPlan = (w, h, o, maxPixels = Infinity) => {
     crop = s; cw = s.W; ch = s.H;
   }
   const F = o.shape === 'canvas' && R ? core.padDims(cw, ch, R, 0) : { W: cw, H: ch };
+  // k is the scale the size asks for; at 1 or more the photo keeps its own size (never larger).
   let k = 1;
-  if (o.size === 'w1080') k = Math.min(1, 1080 / F.W);
-  else if (o.size > 0) k = Math.min(1, o.size / Math.max(F.W, F.H));
+  if (o.size === 'w1080') k = 1080 / F.W;
+  else if (o.size > 0) k = o.size / Math.max(F.W, F.H);
   const kMax = core.padScale(F.W, F.H, maxPixels);
   if (k >= 1 && kMax >= 1) {
     const pad = F.W === cw && F.H === ch ? null : { W: F.W, H: F.H, ...core.padOffset(F.W, F.H, cw, ch, 0.5, 0.5) };
