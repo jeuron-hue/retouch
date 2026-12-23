@@ -5,6 +5,7 @@ What changed in each version, newest first. Each entry gives the version, the da
 ## v0.15.0, 24/12/26 0015 hrs
 - Batch photos: pick or share several photos at once (up to 50) and one sheet runs the same settings on all of them: shape (crop to a ratio or add a canvas), size, the six Adjust sliders, skin smoothing and the format. Share all or Download all keeps the results, each named after its photo and with its metadata stripped. Before, picking several photos opened only the first.
 - A Batch photos button on the start screen.
+- Notes: Gary's Pixel result for v0.14.1 (refit on open) is recorded in CLAUDE.md.
 
 ## v0.14.1, 23/12/26 2252 hrs
 - Every tool opens on the whole photo, fitted, as it does after closing one, even when the photo was zoomed or panned before. Before, a sheet could open over a photo that was off-centre and cut off.
