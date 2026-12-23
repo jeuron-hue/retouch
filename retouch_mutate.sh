@@ -124,8 +124,6 @@ resample: ignores the row below ||| out[y * W + x] = top + (bot - top) * ty; |||
 resample: x uses the y scale ||| const sx = w / W, sy = h / H; ||| const sx = h / H, sy = h / H;
 files: a longer file passes ||| if (a.length !== b.length) return false; ||| if (a.length > b.length) return false;
 files: first byte not compared ||| for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; ||| for (let i = 1; i < a.length; i++) if (a[i] !== b[i]) return false;
-files: report drops the verdict ||| if (s) lines.push(s.verdict.toUpperCase() + ' ' + c.label + ': ' + s.text); ||| if (s) lines.push(c.label + ': ' + s.text);
-files: Put back row missing ||| { id: 'back', label: 'Put back', optional: true }, ||| // Put back row removed
 save over: offset not read ||| const offset = text(sub, 0x9011) || '', subsec = text(sub, 0x9291) || ''; ||| const offset = '', subsec = text(sub, 0x9291) || '';
 save over: no DateTime fallback ||| const date = text(sub, 0x9003) || text(ifd0, 0x0132); ||| const date = text(sub, 0x9003);
 save over: any date shape accepted ||| if (!date || !/^\d{4}:\d\d:\d\d \d\d:\d\d:\d\d$/.test(date)) return null; ||| if (!date) return null;

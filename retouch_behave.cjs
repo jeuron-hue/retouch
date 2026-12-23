@@ -827,8 +827,8 @@ test('before / after hold on the main view and on every tool', async () => {
   }
   await page.click('#btn-export');
   await hold('.sheet-panel[data-tool="export"] [data-hold]');
-  // The video and file checks edit nothing, so they alone have no before to hold.
-  const panels = await page.$$eval('.sheet-panel', (ps) => ps.map((p) => [p.dataset.tool, !!p.querySelector('[data-hold]') || (['vcheck', 'fcheck'].includes(p.dataset.tool) && p.hasAttribute('data-no-hold'))]));
+  // The video check edits nothing, so it alone has no before to hold.
+  const panels = await page.$$eval('.sheet-panel', (ps) => ps.map((p) => [p.dataset.tool, !!p.querySelector('[data-hold]') || (p.dataset.tool === 'vcheck' && p.hasAttribute('data-no-hold'))]));
   assert(panels.every(([, h]) => h), 'every tool needs a hold button: ' + JSON.stringify(panels));
   await ctx.close();
 });
@@ -3604,7 +3604,7 @@ test('video check: opens from the empty screen, runs every check, copies a plain
   await ctx.close();
 });
 
-test('file check core: compares bytes exactly and writes a plain report', async () => {
+test('save over core: compares bytes exactly; the File check is gone and Video check stays', async () => {
   const { ctx, page } = await newApp();
   const r = await page.evaluate(() => {
     const f = retouch.core.files, u = (a) => Uint8Array.from(a);
@@ -3615,18 +3615,12 @@ test('file check core: compares bytes exactly and writes a plain report', async 
       last: f.sameBytes(u([1, 2, 3]), u([1, 2, 4])),
       shorter: f.sameBytes(u([1, 2, 3]), u([1, 2])),
       longer: f.sameBytes(u([1, 2]), u([1, 2, 3])),
-      text: f.report({ api: { verdict: 'pass', text: 'available' }, pick: { verdict: 'pass', text: 'PXL_1.jpg, 3.1 MB, image/jpeg' },
-        perm: { verdict: 'watch', text: 'not yet' }, write: { verdict: 'fail', text: 'NotAllowedError: no' } },
-        { version: '9.9.9', when: '02/12/26 · 2250 hrs', browser: 'Chrome 158, Android 17', modified: 'before a, after b' }),
-      bare: f.report({ api: { verdict: 'fail', text: 'not in this browser' } }, { version: '9.9.9', when: 'x', browser: 'y', modified: '' }),
-      ids: f.CHECKS.map((c) => c.id),
+      fcheck: document.querySelectorAll('#btn-fcheck-empty, [data-tool="fcheck"], #fcheck-out').length + ('fcheck' in retouch.tools ? 1 : 0),
     };
   });
   assert(r.same && r.empty && !r.first && !r.last && !r.shorter && !r.longer, 'sameBytes ' + JSON.stringify(r));
-  assert(r.text === ['retouch 9.9.9 file check, 02/12/26 · 2250 hrs', 'Browser: Chrome 158, Android 17', 'PASS File access in Chrome: available',
-    'PASS Photo picked: PXL_1.jpg, 3.1 MB, image/jpeg', 'WATCH Write permission: not yet', 'FAIL Write back: NotAllowedError: no', 'Modified: before a, after b'].join('\n'), 'report:\n' + r.text);
-  assert(r.bare === 'retouch 9.9.9 file check, x\nBrowser: y\nFAIL File access in Chrome: not in this browser', 'bare report:\n' + r.bare);
-  assert(JSON.stringify(r.ids) === JSON.stringify(['api', 'pick', 'perm', 'strip', 'write', 'read', 'back']), 'steps ' + r.ids);
+  assert(r.fcheck === 0, 'File check left in the app');
+  assert(await page.isVisible('#btn-check-empty'), 'Video check button on the empty screen');
   await ctx.close();
 }, { core: true });
 
@@ -3643,163 +3637,6 @@ async function stubPicker(page, bytes, name = 'picked.png') {
   }, [Buffer.from(bytes).toString('base64'), name]);
 }
 const pickedBytes = (page) => page.evaluate(async () => Array.from(new Uint8Array(await (await window.__picked.getFile()).arrayBuffer())));
-const fcheckRows = (page) => page.$$eval('#fcheck-list .check-row', (rs) => rs.map((r) => [r.dataset.check, r.querySelector('.v').className.replace('v', '').trim(), r.querySelector('.v').textContent]));
-
-test('file check: writes a picked photo back over itself unchanged and reports each step', async () => {
-  const { ctx, page } = await newApp();
-  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
-  const png = gradient();
-  await stubPicker(page, png);
-  assert(await page.isVisible('#btn-fcheck-empty'), 'File check button on the empty screen');
-  await page.click('#btn-fcheck-empty');
-  assert((await page.textContent('#strip-code')) === 'File check', 'strip: ' + await page.textContent('#strip-code'));
-  let rows = await fcheckRows(page);
-  assert(rows.length === 5 && rows[0][1] === 'pass' && rows.slice(1).every((r) => r[2] === 'waiting'), 'before the pick ' + JSON.stringify(rows));
-  assert(await page.isDisabled('#fcheck-write') && await page.isDisabled('#fcheck-copy'), 'nothing to write or copy yet');
-  await page.click('#fcheck-pick');
-  await page.waitForFunction(() => !document.querySelector('#fcheck-write').disabled);
-  rows = await fcheckRows(page);
-  assert(rows[1][1] === 'pass' && rows[1][2] === 'PASS picked.png, ' + Math.round(png.length / 1024) + ' kB, image/png', 'pick row ' + rows[1][2]);
-  assert(rows[2][1] === 'pass', 'permission row ' + rows[2][2]);
-  assert((await page.textContent('#fcheck-out')) === 'tap Write back', 'strip after the pick');
-  await page.click('#fcheck-write');
-  await page.waitForFunction(() => !document.querySelector('#fcheck-copy').disabled);
-  rows = await fcheckRows(page);
-  assert(rows.every((r) => r[1] === 'pass'), 'every step passes ' + JSON.stringify(rows));
-  assert(/^PASS works, \d+ kB in \d+ ms$/.test(rows[3][2]) && rows[4][2] === 'PASS the photo is byte for byte as it was', 'write and read rows ' + JSON.stringify(rows.slice(3)));
-  assert((await page.textContent('#fcheck-out')) === 'saving over works', 'strip at the end');
-  assert(await page.isHidden('#fcheck-save'), 'no Save a copy when the photo is intact');
-  const back = await pickedBytes(page);
-  assert(back.length === png.length && back.every((b, i) => b === png[i]), 'the file is byte for byte the same');
-  await page.click('#fcheck-copy');
-  await page.waitForSelector('.notice[data-id="fcheck"]');
-  const clip = await page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, '\n'));
-  assert(clip === await page.textContent('#fcheck-report'), 'copied what is shown');
-  const lines = clip.split('\n');
-  assert(/^retouch \d+\.\d+\.\d+ file check, \d\d\/\d\d\/\d\d · \d{4} hrs$/.test(lines[0]) && /^Browser: /.test(lines[1]), 'report head ' + lines.slice(0, 2));
-  assert(JSON.stringify(lines.slice(2, 7).map((l) => l.split(':')[0])) === JSON.stringify(['PASS File access in Chrome', 'PASS Photo picked', 'PASS Write permission', 'PASS Write back', 'PASS Read back']), 'report steps ' + lines.slice(2, 7));
-  assert(/^Modified: before \d\d\/\d\d\/\d\d · \d{4} hrs, after \d\d\/\d\d\/\d\d · \d{4} hrs$/.test(lines[7]), 'modified line ' + lines[7]);
-  assert(!clip.includes('—'), 'no em dashes');
-  // A second pick starts over.
-  await page.click('#fcheck-pick');
-  await page.waitForFunction(() => !document.querySelector('#fcheck-write').disabled);
-  rows = await fcheckRows(page);
-  assert(rows[3][2] === 'waiting' && rows[4][2] === 'waiting' && await page.isDisabled('#fcheck-copy'), 'fresh run ' + JSON.stringify(rows));
-  assert(page.errors.length === 0, page.errors.join('; '));
-  await ctx.close();
-});
-
-test('file check: a write that breaks the photo is reported, and Save a copy gives the original back', async () => {
-  const { ctx, page } = await newApp();
-  const png = gradient();
-  // Asks for permission on Write back, then cuts the file short and fails.
-  await stubPicker(page, png);
-  // Asks for permission on Write back, then cuts the file short and fails.
-  await page.evaluate(() => {
-    const real = window.__picked;
-    window.__handle = { kind: 'file', name: real.name, getFile: () => real.getFile(),
-      queryPermission: async () => 'prompt', requestPermission: async () => { window.__asked = true; return 'granted'; },
-      createWritable: async () => {
-        const w = await real.createWritable();
-        return {
-          write: async () => { await w.write(new Uint8Array(10)); await w.close(); throw new DOMException('the disk went away', 'InvalidStateError'); },
-          close: async () => {}, abort: async () => { window.__aborted = true; },
-        };
-      } };
-  });
-  await page.click('#btn-fcheck-empty');
-  await page.click('#fcheck-pick');
-  await page.waitForFunction(() => !document.querySelector('#fcheck-write').disabled);
-  let rows = await fcheckRows(page);
-  assert(rows[2][1] === 'watch' && /Chrome asks on Write back/.test(rows[2][2]), 'permission not yet ' + rows[2][2]);
-  await page.click('#fcheck-write');
-  await page.waitForFunction(() => !document.querySelector('#fcheck-copy').disabled);
-  rows = await fcheckRows(page);
-  assert(rows[2][1] === 'pass' && /granted when asked/.test(rows[2][2]) && await page.evaluate(() => window.__asked), 'asked on Write back ' + rows[2][2]);
-  assert(rows[3][1] === 'fail' && /InvalidStateError: the disk went away/.test(rows[3][2]) && await page.evaluate(() => window.__aborted), 'write row ' + rows[3][2]);
-  assert(rows[4][1] === 'fail' && /the photo has changed \(10 B, was \d+ kB\)\. Tap Save a copy/.test(rows[4][2]), 'read row ' + rows[4][2]);
-  assert((await page.textContent('#fcheck-out')) === 'photo changed, save a copy', 'strip');
-  assert(await page.isVisible('#fcheck-save'), 'Save a copy offered');
-  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#fcheck-save')]);
-  const got = fs.readFileSync(await dl.path());
-  assert(dl.suggestedFilename() === 'picked.png' && Buffer.compare(got, png) === 0, 'the copy is the original, byte for byte');
-  assert(page.errors.length === 0, page.errors.join('; '));
-  await ctx.close();
-});
-
-test('file check: Write stripped saves the photo as an export would, and Put back restores it', async () => {
-  const { ctx, page } = await newApp();
-  // 40 x 20, left red, right blue, with EXIF (turn 6, GPS), XMP, IPTC, a comment and an Ultra HDR gain map.
-  const jpeg = Buffer.from(await page.evaluate(async () => {
-    const c = document.createElement('canvas'); c.width = 40; c.height = 20;
-    const x = c.getContext('2d'); x.fillStyle = '#FF0000'; x.fillRect(0, 0, 20, 20); x.fillStyle = '#0000FF'; x.fillRect(20, 0, 20, 20);
-    const b = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
-    return Array.from(new Uint8Array(await b.arrayBuffer()));
-  }));
-  const orig = plantJpegMetadata(jpeg, { orientation: 6 });
-  await stubPicker(page, orig, 'PXL_20261203.jpg');
-  await page.click('#btn-fcheck-empty');
-  assert(await page.isDisabled('#fcheck-strip') && await page.isHidden('#fcheck-back'), 'nothing to strip before the pick');
-  await page.click('#fcheck-pick');
-  await page.waitForFunction(() => !document.querySelector('#fcheck-strip').disabled);
-  assert((await fcheckRows(page)).length === 5, 'the optional rows wait for a result');
-  await page.click('#fcheck-strip');
-  await page.waitForFunction(() => !document.querySelector('#fcheck-copy').disabled);
-  let rows = await fcheckRows(page);
-  assert(JSON.stringify(rows.map((r) => r[0])) === JSON.stringify(['api', 'pick', 'perm', 'strip', 'write', 'read']), 'rows ' + JSON.stringify(rows));
-  assert(rows.every((r) => r[1] === 'pass'), 'every step passes ' + JSON.stringify(rows));
-  const strip = rows[3][2];
-  assert(/^PASS as a retouch export: JPEG at 92, 20 × 40, \d+ (B|kB) became \d+ (B|kB), removed: (.+)$/.test(strip), 'strip row ' + strip);
-  for (const k of ['EXIF', 'GPS', 'XMP', 'IPTC', 'comment', 'APP2']) assert(strip.includes(k), k + ' named as removed: ' + strip);
-  assert(rows[5][2] === 'PASS the file holds the stripped save, byte for byte. Look at it in Google Photos, then tap Put back', 'read row ' + rows[5][2]);
-  assert((await page.textContent('#fcheck-out')) === 'stripped save written, look, then Put back', 'strip text');
-  assert(await page.isVisible('#fcheck-back') && await page.isVisible('#fcheck-save') && await page.isDisabled('#fcheck-write'), 'Put back and Save a copy offered');
-  // What is in the file now: a clean JPEG, turned upright, no gain map after it.
-  const now = await page.evaluate(async () => {
-    const f = await window.__picked.getFile();
-    const b = new Uint8Array(await f.arrayBuffer());
-    const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
-    const eoi = (() => { for (let i = b.length - 2; i >= 0; i--) if (b[i] === 0xFF && b[i + 1] === 0xD9) return i; return -1; })();
-    return { found: retouch.core.meta.find(b), w: bmp.width, h: bmp.height, soi: b[0] === 0xFF && b[1] === 0xD8, eoiAtEnd: eoi === b.length - 2, soiCount: Array.from(b).filter((v, i) => v === 0xFF && b[i + 1] === 0xD8).length };
-  });
-  assert(now.soi && now.eoiAtEnd && now.soiCount === 1 && now.found.length === 0, 'stripped file ' + JSON.stringify(now));
-  assert(now.w === 20 && now.h === 40, 'turn baked in ' + now.w + ' x ' + now.h);
-  let lines = (await page.textContent('#fcheck-report')).split('\n');
-  assert(JSON.stringify(lines.slice(2, 8).map((l) => l.split(':')[0])) === JSON.stringify(['PASS File access in Chrome', 'PASS Photo picked', 'PASS Write permission', 'PASS Stripped save', 'PASS Write back', 'PASS Read back']), 'report ' + lines);
-  await page.click('#fcheck-back');
-  await page.waitForFunction(() => document.querySelector('[data-check="back"]') && !document.querySelector('#fcheck-copy').disabled);
-  rows = await fcheckRows(page);
-  assert(rows[6][0] === 'back' && rows[6][1] === 'pass' && rows[6][2] === 'PASS the original is back, byte for byte', 'put back row ' + JSON.stringify(rows[6]));
-  const back = await pickedBytes(page);
-  assert(back.length === orig.length && back.every((b, i) => b === orig[i]), 'the original is back, byte for byte');
-  assert((await page.textContent('#fcheck-out')) === 'original put back', 'strip text after');
-  assert(await page.isHidden('#fcheck-back') && await page.isHidden('#fcheck-save'), 'nothing more to put back');
-  lines = (await page.textContent('#fcheck-report')).split('\n');
-  assert(lines[8] === 'PASS Put back: the original is back, byte for byte' && /^Modified: before /.test(lines[9]), 'report end ' + lines.slice(8));
-  assert(page.errors.length === 0, page.errors.join('; '));
-  await ctx.close();
-});
-
-test('file check: a stripped save that cannot be made leaves the photo untouched', async () => {
-  const { ctx, page } = await newApp();
-  const junk = Buffer.from('not a picture at all, just text pretending');
-  await stubPicker(page, junk, 'broken.jpg');
-  await page.click('#btn-fcheck-empty');
-  await page.click('#fcheck-pick');
-  await page.waitForFunction(() => !document.querySelector('#fcheck-strip').disabled);
-  await page.click('#fcheck-strip');
-  await page.waitForFunction(() => !document.querySelector('#fcheck-copy').disabled);
-  const rows = await fcheckRows(page);
-  assert(rows[3][0] === 'strip' && rows[3][1] === 'fail' && /^FAIL could not make it: .+\. Nothing was written$/.test(rows[3][2]), 'strip row ' + JSON.stringify(rows[3]));
-  assert(!rows.some((r) => r[0] === 'write' && r[2] !== 'waiting'), 'nothing written ' + JSON.stringify(rows));
-  assert((await page.textContent('#fcheck-out')) === 'stripped save failed, photo untouched', 'strip text');
-  const back = await pickedBytes(page);
-  assert(back.length === junk.length && back.every((b, i) => b === junk[i]), 'file untouched');
-  assert(await page.isHidden('#fcheck-back') && await page.isHidden('#fcheck-save'), 'nothing to put back');
-  assert(page.errors.length === 0, page.errors.join('; '));
-  await ctx.close();
-});
-
 // A little-endian TIFF block like a Pixel's: IFD0 with orientation, make, DateTime and
 // the Exif pointer; the Exif directory with exposure, DateTimeOriginal, its offset and
 // subsec. dates: { ifd0, original, offset, subsec }, any of which may be left out.
@@ -4002,25 +3839,6 @@ test('save over: only for photos opened from Files, never shrinks or loses trans
   assert(await page.evaluate(() => window.retouch.app.source === null), 'source dropped');
   assert(page.errors.length === 0, page.errors.join('; '));
   await ctx.close();
-});
-
-test('file check: says so plainly when the browser has no file access, or nothing is picked', async () => {
-  const { ctx, page } = await newApp({ init: () => { delete window.showOpenFilePicker; } });
-  await page.click('#btn-fcheck-empty');
-  await page.waitForFunction(() => !document.querySelector('#fcheck-copy').disabled);
-  let rows = await fcheckRows(page);
-  assert(rows[0][1] === 'fail' && /not in this browser/.test(rows[0][2]) && await page.isDisabled('#fcheck-pick'), 'no file access ' + JSON.stringify(rows[0]));
-  assert((await page.textContent('#fcheck-out')) === 'not available', 'strip');
-  await ctx.close();
-  const b = await newApp();
-  await b.page.evaluate(() => { window.showOpenFilePicker = async () => { throw new DOMException('The user aborted a request.', 'AbortError'); }; });
-  await b.page.click('#btn-fcheck-empty');
-  await b.page.click('#fcheck-pick');
-  await b.page.waitForFunction(() => document.querySelector('[data-check="pick"] .v').textContent !== 'waiting');
-  rows = await fcheckRows(b.page);
-  assert(rows[1][1] === 'watch' && rows[1][2] === 'WATCH nothing picked' && await b.page.isDisabled('#fcheck-write'), 'cancelled pick ' + JSON.stringify(rows[1]));
-  assert(b.page.errors.length === 0, b.page.errors.join('; '));
-  await b.ctx.close();
 });
 
 test('video: opens from the picker, shows its facts, plays; photo tools give way to video tools', async () => {
