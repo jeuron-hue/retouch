@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Each entry gives the version, the date and time it was released (Singapore time, 24-hour) and what changed. Why each change was made, and what Gary's runs on the Pixel showed, is in CLAUDE.md.
 
+## v0.14.1, 23/12/26 2252 hrs
+- Every tool opens on the whole photo, fitted, as it does after closing one, even when the photo was zoomed or panned before. Before, a sheet could open over a photo that was off-centre and cut off.
+- Notes: Gary's Pixel runs of Adjust (v0.14.0) are recorded in CLAUDE.md, with his speed result and the Highlights check.
+
 ## v0.14.0, 03/12/26 1320 hrs
 - Adjust, a new photo tool for light and colour: Exposure, Contrast, Highlights, Shadows, Warmth and Saturation sliders, shown on the photo as you slide. Highlights and Shadows go by the light of the area round each pixel, so detail keeps its contrast and edges get no halo. Tap a slider's name to set it back to 0.
 - Notes: the v0.13.0 Save over run on the Pixel is recorded.
