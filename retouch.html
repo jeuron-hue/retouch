@@ -2,7 +2,7 @@
 <!--
 retouch: personal photo editor, installed as a PWA. Everything runs on the phone.
 
-APP_VERSION 0.14.0 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
+APP_VERSION 0.14.1 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
 
 Build notes: vendored files and their pinned versions. Never upgrade one silently;
 change the version here in the same commit as the file.
@@ -185,7 +185,8 @@ body[data-tool="adjust"] .strip [data-for="adjust"]{display:inline}
 /* Short how-to captions on the photo; they never catch a touch. */
 .hint{position:absolute;left:14px;bottom:14px;max-width:calc(100% - 96px);padding:8px 10px;border-radius:4px;background:rgba(20,19,18,.86);color:var(--ink-2);font-size:11px;line-height:15px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;pointer-events:none;display:none;z-index:2}
 body[data-tool="pad"] .hint[data-for="pad"],body[data-tool="spot"] .hint[data-for="spot"],
-body[data-tool="bg"][data-brush] .hint[data-for="bg"],body[data-tool="skin"][data-brush] .hint[data-for="skin"],
+body[data-tool="bg"][data-brush="keep"] .hint[data-for="bg-keep"],body[data-tool="bg"][data-brush="erase"] .hint[data-for="bg-erase"],
+body[data-tool="skin"][data-brush="keep"] .hint[data-for="skin-keep"],body[data-tool="skin"][data-brush="erase"] .hint[data-for="skin-erase"],
 body[data-tool="bg"][data-bg-ready]:not([data-brush]) .hint[data-for="bg-view"],body[data-tool="trim"] .hint[data-for="trim"],
 body[data-tool="cut"] .hint[data-for="cut"],body[data-tool="vpad"][data-vpad-move] .hint[data-for="vpad"],
 body[data-tool="vskin"][data-vskin-playing] .hint[data-for="vskin"]{display:block}
@@ -400,9 +401,11 @@ fieldset:disabled{opacity:.4}
   <div id="notices" aria-live="polite"></div>
 
   <div class="hint" data-for="pad">Drag the photo to move it in the frame</div>
-  <div class="hint" data-for="bg">Red is cut away · 1 finger paints · 2 fingers move</div>
+  <div class="hint" data-for="bg-keep">Paint over parts to keep · red is cut away</div>
+  <div class="hint" data-for="bg-erase">Paint over parts to cut away · red is cut away</div>
   <div class="hint" data-for="bg-view">Wrong subject? Tap the one to keep</div>
-  <div class="hint" data-for="skin">Blue is smoothed · 1 finger paints · 2 fingers move</div>
+  <div class="hint" data-for="skin-keep">Paint over skin to smooth · blue is smoothed</div>
+  <div class="hint" data-for="skin-erase">Paint over parts to leave alone · blue is smoothed</div>
   <div class="hint" data-for="spot">Tap or brush a spot · 2 fingers move · small spots only</div>
   <div class="hint" data-for="trim">Start snaps back to a keyframe · nothing is re-encoded</div>
   <div class="hint" data-for="cut">Tap a piece to pick it · split snaps back to a keyframe</div>
@@ -606,9 +609,9 @@ fieldset:disabled{opacity:.4}
     </div>
     <div class="row" style="gap:8px">
       <div class="seg" role="group" aria-label="Brush" style="flex:1">
-        <button data-bgmode="view" aria-pressed="true">View</button>
-        <button data-bgmode="keep" aria-pressed="false">Keep</button>
-        <button data-bgmode="erase" aria-pressed="false">Erase</button>
+        <button data-bgmode="view" aria-pressed="true">Result</button>
+        <button data-bgmode="keep" aria-pressed="false">Paint keep</button>
+        <button data-bgmode="erase" aria-pressed="false">Paint remove</button>
       </div>
       <button class="icon-btn boxed" id="bg-undo-stroke" aria-label="Undo stroke" title="Undo stroke" disabled><svg viewBox="0 0 24 24"><path d="M9 7L5 11l4 4"/><path d="M5 11h9a5 5 0 0 1 0 10h-3"/></svg></button>
     </div>
@@ -654,9 +657,9 @@ fieldset:disabled{opacity:.4}
     </div>
     <div class="row" style="gap:8px">
       <div class="seg" role="group" aria-label="Brush" style="flex:1">
-        <button data-skinmode="view" aria-pressed="true">View</button>
-        <button data-skinmode="keep" aria-pressed="false">Add</button>
-        <button data-skinmode="erase" aria-pressed="false">Remove</button>
+        <button data-skinmode="view" aria-pressed="true">Result</button>
+        <button data-skinmode="keep" aria-pressed="false">Paint add</button>
+        <button data-skinmode="erase" aria-pressed="false">Paint remove</button>
       </div>
       <button class="icon-btn boxed" id="skin-undo-stroke" aria-label="Undo stroke" title="Undo stroke" disabled><svg viewBox="0 0 24 24"><path d="M9 7L5 11l4 4"/><path d="M5 11h9a5 5 0 0 1 0 10h-3"/></svg></button>
     </div>
@@ -1067,7 +1070,7 @@ fieldset:disabled{opacity:.4}
    a. Constants
    ============================================================ */
 
-const APP_VERSION = '0.14.0';
+const APP_VERSION = '0.14.1';
 
 // Working-size ceiling. A Pixel 9 Pro XL default photo is 4080 x 3072 (12.5 MP);
 // anything up to that is edited at full resolution. Bigger images (50 MP mode,
@@ -4921,6 +4924,13 @@ const maskBrush = {
     this.composite();
   },
   undoStroke() { if (this.strokes.pop()) { this.refreshAlpha(); this.sync(); } },
+  // A paint button picked but nothing painted: the brush changes only what a finger
+  // drags over, so say so rather than let the tick look like it did the same thing.
+  warnUnpainted(keepName, eraseName, what) {
+    if (this.s.mode === 'view' || this.strokes.length) return;
+    const name = this.s.mode === 'keep' ? keepName : eraseName;
+    notify('Nothing painted, so ' + name + ' changed nothing: ' + what + '. To change a part, pick ' + name + ' and drag a finger over it.', 'watch', { id: 'brush-unpainted' });
+  },
   // The brush outline under the finger while painting.
   overlay(ctx) {
     if (!this.cursor || !this.stroke) return;
@@ -5091,7 +5101,7 @@ tools.bg = {
     setPressed($$('[data-bgcolour]'), (b) => b.dataset.bgcolour.toLowerCase() === s.colour.toLowerCase());
     $('#bg-view-rows').hidden = brush;
     $('#bg-brush-rows').hidden = !brush;
-    document.body.toggleAttribute('data-brush', brush);
+    if (brush) document.body.setAttribute('data-brush', s.mode); else document.body.removeAttribute('data-brush');
     $('#bg-colour-row').hidden = s.fill !== 'colour';
     $('#bg-blur-row').hidden = s.fill !== 'blur';
     $('#bg-colour').value = s.colour.toLowerCase();
@@ -5115,6 +5125,7 @@ tools.bg = {
   },
   async apply() {
     await this.ready;
+    maskBrush.warnUnpainted.call(this, 'Paint keep', 'Paint remove', 'the cut is as Result showed');
     const src = app.edits.current, W = src.width, H = src.height;
     const model = this.model, strokes = this.strokes.slice(), feather = this.s.feather * BG_FEATHER_STEP;
     const o = { fill: this.s.fill, colour: this.s.colour, blur: this.s.blur };
@@ -5262,7 +5273,7 @@ tools.skin = {
     setPressed($$('[data-skinmode]'), (b) => b.dataset.skinmode === s.mode);
     $('#skin-view-rows').hidden = brush;
     $('#skin-brush-rows').hidden = !brush;
-    document.body.toggleAttribute('data-brush', brush);
+    if (brush) document.body.setAttribute('data-brush', s.mode); else document.body.removeAttribute('data-brush');
     $('#skin-strength').value = String(s.strength);
     $('#skin-strength-out').textContent = s.strength + ' %';
     $('#skin-texture').value = String(s.texture);
@@ -5278,6 +5289,7 @@ tools.skin = {
   },
   async apply() {
     await this.ready;
+    maskBrush.warnUnpainted.call(this, 'Paint add', 'Paint remove', 'the smoothing is as Result showed');
     if (!this.s.strength) return;
     const src = app.edits.current, W = src.width, H = src.height;
     const model = this.model, strokes = this.strokes.slice();

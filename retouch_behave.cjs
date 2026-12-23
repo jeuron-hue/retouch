@@ -2196,6 +2196,50 @@ test('background: the sheet cuts the person out onto transparent, colour and blu
   await ctx.close();
 });
 
+test('brush buttons say they paint, each has its own caption, and an unpainted tick says it changed nothing', async () => {
+  const { ctx, page } = await newApp({ init: BG_INIT });
+  await load(page, personPng());
+  await page.evaluate(() => window.__fakeSeg([210, 160, 130]));
+  await bgReady(page);
+  const labels = (sel) => page.$$eval(sel, (b) => b.map((x) => x.textContent.trim()).join('|'));
+  assert((await labels('[data-bgmode]')) === 'Result|Paint keep|Paint remove', 'cut out labels: ' + await labels('[data-bgmode]'));
+  const shown = () => page.$$eval('.hint', (h) => h.filter((x) => getComputedStyle(x).display !== 'none').map((x) => x.dataset.for).join());
+  assert((await shown()) === 'bg-view', 'result caption: ' + await shown());
+  await page.click('[data-bgmode="keep"]');
+  assert((await shown()) === 'bg-keep', 'keep caption: ' + await shown());
+  assert(/keep/i.test(await page.textContent('.hint[data-for="bg-keep"]')), 'keep caption says keep');
+  await page.click('[data-bgmode="erase"]');
+  assert((await shown()) === 'bg-erase', 'remove caption: ' + await shown());
+  // Tick with Paint remove picked and nothing painted: the cut goes in, and a notice says why it looks the same.
+  await applyTool(page, 'bg');
+  assert((await page.evaluate(() => retouch.readPixels(retouch.app.edits.current, 20, 20, 1, 1)))[3] === 0, 'the cut is still applied');
+  const n = await page.textContent('.notice[data-id="brush-unpainted"]');
+  assert(/Nothing painted, so Paint remove changed nothing/.test(n), 'notice: ' + n);
+  assert((await shown()) === '', 'no caption once the tool is shut: ' + await shown());
+  // Painted, then tick: no such notice.
+  await page.click('#btn-undo');
+  await page.evaluate(() => document.querySelectorAll('.notice[data-id="brush-unpainted"]').forEach((e) => e.remove()));
+  await bgReady(page);
+  await page.click('[data-bgmode="keep"]');
+  await brush(page, [[20, 20], [60, 20]]);
+  await applyTool(page, 'bg');
+  assert(!(await page.$('.notice[data-id="brush-unpainted"]')), 'no notice after painting');
+  // Smooth skin has the same row.
+  await page.click('#btn-undo');
+  await page.evaluate(() => window.__fakeSkin([210, 160, 130]));
+  await page.click('[data-open-tool="skin"]');
+  await page.waitForFunction(() => retouch.tools.skin.pv && retouch.app.busyCount === 0, null, { timeout: 30000 });
+  assert((await labels('[data-skinmode]')) === 'Result|Paint add|Paint remove', 'skin labels: ' + await labels('[data-skinmode]'));
+  await page.click('[data-skinmode="keep"]');
+  assert((await shown()) === 'skin-keep', 'skin add caption: ' + await shown());
+  await page.click('[data-skinmode="erase"]');
+  assert((await shown()) === 'skin-erase', 'skin remove caption: ' + await shown());
+  await applyTool(page, 'skin');
+  assert(/Nothing painted, so Paint remove changed nothing/.test(await page.textContent('.notice[data-id="brush-unpainted"]')), 'skin notice');
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
 test('background: refine brush keeps and erases with one finger; two fingers zoom instead', async () => {
   const { ctx, page } = await newApp({ init: BG_INIT });
   await load(page, personPng());
