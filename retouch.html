@@ -2,7 +2,7 @@
 <!--
 retouch: personal photo editor, installed as a PWA. Everything runs on the phone.
 
-APP_VERSION 0.15.3 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
+APP_VERSION 0.15.4 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
 
 Build notes: vendored files and their pinned versions. Never upgrade one silently;
 change the version here in the same commit as the file.
@@ -1149,7 +1149,7 @@ fieldset:disabled{opacity:.4}
    a. Constants
    ============================================================ */
 
-const APP_VERSION = '0.15.3';
+const APP_VERSION = '0.15.4';
 
 // Working-size ceiling. A Pixel 9 Pro XL default photo is 4080 x 3072 (12.5 MP);
 // anything up to that is edited at full resolution. Bigger images (50 MP mode,
@@ -2063,17 +2063,102 @@ core.putAlpha = (ctx, a, W, H, bx = { x0: 0, y0: 0, x1: W, y1: H }) => {
   }
 };
 
+/* The blurred fill behind a cut-out. Blurring the photo as it is would smear the
+   subject's own colours into the background, as a glow round them. So the subject is
+   taken out of a small copy first and the hole filled from the background round it. */
+
+core.HIDE_LONG = 256;    // long edge of the small copy
+core.HIDE_FROM = 0.25;   // a spot with any pixel kept more than this counts as subject
+core.HIDE_GROW = 0.012;  // and so does a rim this wide round it (share of the long edge), for soft edges
+
+// Where the subject is: the highest alpha in each cell of a small map, { w, h, m }.
+// more is another such map of the same photo, to be joined in.
+core.hideMap = (a, W, H, more = null) => {
+  const k = Math.min(1, core.HIDE_LONG / Math.max(W, H));
+  const w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
+  const m = more ? Float32Array.from(more.m) : new Float32Array(w * h);
+  const col = new Int32Array(W);
+  for (let x = 0; x < W; x++) col[x] = Math.floor(x * w / W);
+  for (let y = 0; y < H; y++) {
+    const row = Math.floor(y * h / H) * w;
+    for (let x = 0, i = y * W; x < W; x++, i++) if (a[i] > m[row + col[x]]) m[row + col[x]] = a[i];
+  }
+  return { w, h, m };
+};
+
+// Fill the cells of rgba (w x h, 4 a cell) whose known is 0 from the known ones round
+// them: average down to ever smaller copies, then fill each from the one below, smoothly.
+// Returns false, changing nothing, if no cell is known.
+core.fillUnknown = (rgba, known, w, h) => {
+  if (!known.includes(1)) return false;
+  if (!known.includes(0)) return true;
+  const w2 = Math.ceil(w / 2), h2 = Math.ceil(h / 2);
+  const c2 = new Float32Array(w2 * h2 * 4), n2 = new Uint8Array(w2 * h2);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x, j = (y >> 1) * w2 + (x >> 1);
+    if (!known[i]) continue;
+    for (let c = 0; c < 4; c++) c2[j * 4 + c] += rgba[i * 4 + c];
+    n2[j]++;
+  }
+  for (let j = 0; j < n2.length; j++) if (n2[j]) { for (let c = 0; c < 4; c++) c2[j * 4 + c] /= n2[j]; n2[j] = 1; }
+  core.fillUnknown(c2, n2, w2, h2);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (known[i]) continue;
+    const u = Math.min(w2 - 1, Math.max(0, x / 2 - 0.25)), v = Math.min(h2 - 1, Math.max(0, y / 2 - 0.25));
+    const x0 = Math.floor(u), y0 = Math.floor(v), x1 = Math.min(w2 - 1, x0 + 1), y1 = Math.min(h2 - 1, y0 + 1);
+    const fx = u - x0, fy = v - y0;
+    for (let c = 0; c < 4; c++) {
+      const top = c2[(y0 * w2 + x0) * 4 + c] * (1 - fx) + c2[(y0 * w2 + x1) * 4 + c] * fx;
+      const low = c2[(y1 * w2 + x0) * 4 + c] * (1 - fx) + c2[(y1 * w2 + x1) * 4 + c] * fx;
+      rgba[i * 4 + c] = top * (1 - fy) + low * fy;
+    }
+  }
+  return true;
+};
+
+// A small copy of the photo with the subject filled in from its surroundings. null when
+// no background is left to fill from (the subject is everywhere).
+core.withoutSubject = (src, hide) => {
+  const { w, h, m } = hide;
+  const c = core.makeCanvas(w, h), ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, w, h);
+  const img = ctx.getImageData(0, 0, w, h);
+  const g = Math.max(1, Math.round(core.HIDE_GROW * Math.max(w, h)));
+  const known = new Uint8Array(w * h).fill(1);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (img.data[(y * w + x) * 4 + 3] < 250) known[y * w + x] = 0;          // already see-through
+    if (m[y * w + x] <= core.HIDE_FROM) continue;
+    for (let yy = Math.max(0, y - g); yy <= Math.min(h - 1, y + g); yy++) known.fill(0, yy * w + Math.max(0, x - g), yy * w + Math.min(w, x + g + 1));
+  }
+  const rgba = Float32Array.from(img.data);
+  if (!core.fillUnknown(rgba, known, w, h)) { core.release(c); return null; }
+  img.data.set(rgba);
+  ctx.putImageData(img, 0, 0);
+  return c;
+};
+
+// The photo without its subject, blurred, over W x H.
+core.drawBlurBehind = (ctx, src, W, H, amount, hide) => {
+  const clean = core.withoutSubject(src, hide);
+  core.drawBlurCover(ctx, clean || src, W, H, amount);
+  if (clean) core.release(clean);
+};
+
 // What goes behind the person. o.fill is 'transparent', 'colour', 'blur', or 'veil'
-// (the brush view: the photo under a tint, so what is cut away stays visible).
+// (the brush view: the photo under a tint, so what is cut away stays visible). For
+// 'blur', o.hide says where the subject is (core.hideMap).
 core.drawBackdrop = (ctx, src, W, H, o) => {
   switch (o.fill) {
     case 'colour': ctx.fillStyle = o.colour; ctx.fillRect(0, 0, W, H); break;
-    case 'blur': core.drawBlurCover(ctx, src, W, H, o.blur); break;
+    case 'blur': core.drawBlurBehind(ctx, src, W, H, o.blur, o.hide); break;
     case 'veil': ctx.drawImage(src, 0, 0, W, H); ctx.fillStyle = core.BG_VEIL; ctx.fillRect(0, 0, W, H); break;
   }
 };
 
-// The photo through the alpha, on its backdrop: a new W x H canvas.
+// The photo through the alpha, on its backdrop: a new W x H canvas. For the blur, o.hide
+// can add the subject as first picked, so a part painted away does not come back as a glow.
 core.renderCutout = (src, a, W, H, o) => {
   const fg = core.makeCanvas(W, H);
   const fctx = fg.getContext('2d');
@@ -2085,7 +2170,7 @@ core.renderCutout = (src, a, W, H, o) => {
   const out = core.makeCanvas(W, H);
   const ctx = out.getContext('2d');
   ctx.imageSmoothingQuality = 'high';
-  core.drawBackdrop(ctx, src, W, H, o);
+  core.drawBackdrop(ctx, src, W, H, o.fill === 'blur' ? { ...o, hide: core.hideMap(a, W, H, o.hide) } : o);
   ctx.drawImage(fg, 0, 0);
   core.release(fg);
   return out;
@@ -5179,8 +5264,13 @@ tools.bg = {
     if (app.preview && app.preview.src !== pv.out && this.pv) core.release(app.preview.src);
     this.pv = pv;
     app.preview = { src: pv.out, w: src.width, h: src.height, texts: app.edits.texts };
-    this.refreshBackdrop(false);
+    pv.hide = core.hideMap(q, W, H);
     this.refreshAlpha();
+  },
+  // The blurred backdrop leaves out what is kept, so it follows the mask.
+  refreshAlpha() {
+    maskBrush.refreshAlpha.call(this);
+    if (this.pv) this.refreshBackdrop();
   },
   // Feather, before the strokes.
   prepAlpha(a) { return core.bgFeather(a, this.pv.W, this.pv.H, this.s.feather * BG_FEATHER_STEP); },
@@ -5190,7 +5280,9 @@ tools.bg = {
     const ctx = pv.bg.getContext('2d');
     ctx.clearRect(0, 0, pv.W, pv.H);
     ctx.imageSmoothingQuality = 'high';
-    core.drawBackdrop(ctx, pv.photo, pv.W, pv.H, this.fillOptions());
+    const o = this.fillOptions();
+    if (o.fill === 'blur') o.hide = core.hideMap(pv.committed, pv.W, pv.H, pv.hide);
+    core.drawBackdrop(ctx, pv.photo, pv.W, pv.H, o);
     if (redraw) this.composite();
   },
   composite() {
@@ -5254,10 +5346,12 @@ tools.bg = {
     const o = { fill: this.s.fill, colour: this.s.colour, blur: this.s.blur };
     await commit('Remove background', (img) => {
       if (model.kind !== 'key') {
-        const a = core.bgStrokes(core.bgFeather(core.bgGuided(img, W, H, model), W, H, feather), W, H, strokes, 1);
-        return core.renderCutout(img, a, W, H, o);
+        const q = core.bgGuided(img, W, H, model);
+        if (o.fill === 'blur') o.hide = core.hideMap(q, W, H);
+        return core.renderCutout(img, core.bgStrokes(core.bgFeather(q, W, H, feather), W, H, strokes, 1), W, H, o);
       }
       const kc = core.keyCutCanvas(img, W, H, model);
+      if (o.fill === 'blur') o.hide = core.hideMap(kc.a, W, H);
       try { return core.renderCutout(kc.canvas, core.bgStrokes(core.bgFeather(kc.a, W, H, feather), W, H, strokes, 1), W, H, o); }
       finally { core.release(kc.canvas); }
     });
