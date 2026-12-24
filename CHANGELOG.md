@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. Each entry gives the version, the date and time it was released (Singapore time, 24-hour) and what changed. Why each change was made, and what Gary's runs on the Pixel showed, is in CLAUDE.md.
 
+## v0.15.3, 24/12/26 0818 hrs
+- Batch photos: when there are more than 10 files or 50 MB, the most Chrome shares at once, the share button offers them in groups from the start (Share 1 to 10, then Share 11 to 14). Before, Share all failed on the first tap and only then offered groups, and ten large photos over 50 MB together were refused.
+- Notes: Gary's Pixel runs of batch photos (v0.15.0), the clearer brush buttons (v0.15.1) and v0.15.2 are recorded in CLAUDE.md.
+
 ## v0.15.2, 24/12/26 0332 hrs
 - File check is gone from the start screen. It was there to test whether retouch could save over a photo, which Save over original now does, and it wrote over real photos. Save over original works as before.
 - Video check stays.
