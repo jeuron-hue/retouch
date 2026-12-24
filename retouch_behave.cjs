@@ -5399,9 +5399,11 @@ const batchFiles = () => [
 ];
 const SHARE_INIT = () => {
   window.__shares = [];
-  window.__shareMax = 100;
-  navigator.canShare = (d) => !!(d && d.files && d.files.length <= window.__shareMax);
+  window.__refused = 0;
+  // As Chrome does it: canShare says yes whatever the number or size; share itself refuses.
+  navigator.canShare = (d) => !!(d && d.files && d.files.length);
   navigator.share = async (d) => {
+    if (d.files.length > 10 || d.files.reduce((a, f) => a + f.size, 0) > 50 * 1024 * 1024) { window.__refused++; throw new DOMException('Permission denied', 'NotAllowedError'); }
     const out = [];
     for (const f of d.files) out.push({ name: f.name, type: f.type, bytes: Array.from(new Uint8Array(await f.arrayBuffer())) });
     window.__shares.push(out);
@@ -5513,8 +5515,28 @@ test('batch: crop, size, Adjust and format apply to every photo; HOLD shows the 
   await ctx.close();
 });
 
-test('batch: a photo that cannot be opened is left out and named; more than the phone takes is shared ten at a time', async () => {
-  const { ctx, page } = await newApp({ init: [SHARE_INIT, () => { window.__shareMax = 10; }] });
+test('batch core: share groups keep to 10 files and 50 MB', async () => {
+  const { ctx, page } = await newApp();
+  const r = await page.evaluate(() => {
+    const G = retouch.core.shareGroups, MB = 1024 * 1024, n = (k, s) => Array(k).fill(s);
+    return { none: G([]), ten: G(n(10, MB)), eleven: G(n(11, MB)), many: G(n(25, MB)), exact: G(n(5, 10 * MB)), over: G([...n(5, 10 * MB), 1]),
+      heavy: G(n(10, 12 * MB)), big: G([MB, 60 * MB, MB, MB]), bigFirst: G([60 * MB, MB]) };
+  });
+  const eq = (a, b, m) => assert(JSON.stringify(a) === JSON.stringify(b), m + ': ' + JSON.stringify(a));
+  eq(r.none, [], 'nothing');
+  eq(r.ten, [[0, 10]], 'ten in one');
+  eq(r.eleven, [[0, 10], [10, 11]], 'eleven');
+  eq(r.many, [[0, 10], [10, 20], [20, 25]], 'twenty five');
+  eq(r.exact, [[0, 5]], 'exactly 50 MB in one');
+  eq(r.over, [[0, 5], [5, 6]], 'a byte over 50 MB');
+  eq(r.heavy, [[0, 4], [4, 8], [8, 10]], 'ten large photos');
+  eq(r.big, [[0, 1], [1, 2], [2, 4]], 'a file over the limit is alone');
+  eq(r.bigFirst, [[0, 1], [1, 2]], 'also when it comes first, with no empty group');
+  await ctx.close();
+}, { core: true });
+
+test('batch: a photo that cannot be opened is left out and named; more than Chrome takes is shared in groups from the first tap', async () => {
+  const { ctx, page } = await newApp({ init: [SHARE_INIT] });
   const files = [];
   for (let i = 0; i < 12; i++) files.push({ name: 'p' + i + '.png', mimeType: 'image/png', buffer: makePng(40 + i, 30, null, [], { flat: [i * 20, 50, 50] }) });
   files.splice(3, 0, { name: 'broken.heic', mimeType: 'image/heic', buffer: Buffer.from('not a photo') });
@@ -5522,10 +5544,10 @@ test('batch: a photo that cannot be opened is left out and named; more than the 
   await batchRun(page);
   assert((await page.textContent('#batch-done')) === '12', 'twelve done');
   assert(/1 could not be done: broken\.heic/.test(await page.textContent('#batch-note')), 'note ' + await page.textContent('#batch-note'));
-  assert((await page.textContent('#batch-share')) === 'Share all', 'first try is all at once');
+  assert((await page.textContent('#batch-share')) === 'Share 1 to 10', 'groups from the start: ' + await page.textContent('#batch-share'));
+  assert(/sharing takes 2 taps/.test(await page.textContent('#batch-note')), 'the note says why');
   await page.click('#batch-share');
-  await page.waitForFunction(() => /^Share 1 to 10$/.test(document.querySelector('#batch-share').textContent) || window.__shares.length);
-  // canShare says no for 12, so it goes to groups straight away.
+  await page.waitForFunction(() => window.__shares.length + window.__refused > 0 && document.querySelector('#batch-share').textContent !== 'Share 1 to 10');
   const n1 = await page.evaluate(() => window.__shares.map((s) => s.length));
   assert(JSON.stringify(n1) === '[10]', 'first group of ten: ' + JSON.stringify(n1));
   assert((await page.textContent('#batch-share')) === 'Share 11 to 12', 'button names the next group: ' + await page.textContent('#batch-share'));
@@ -5533,6 +5555,18 @@ test('batch: a photo that cannot be opened is left out and named; more than the 
   await page.waitForFunction(() => window.__shares.length === 2);
   assert((await page.evaluate(() => window.__shares[1].map((f) => f.name))).join() === 'p10-retouch.jpg,p11-retouch.jpg', 'second group');
   assert((await page.textContent('#batch-share')) === 'All shared' && await page.isDisabled('#batch-share'), 'all shared');
+  assert((await page.evaluate(() => window.__refused)) === 0, 'no share was refused');
+  // A file too big for Chrome by itself is named and passed over, not offered for ever.
+  await page.evaluate(() => {
+    const r = retouch.app.batch.results, big = new File([new Uint8Array(50 * 1024 * 1024 + 1)], 'big.png', { type: 'image/png' });
+    r.files = [big, r.files[0]]; r.groups = retouch.core.shareGroups(r.files.map((f) => f.size)); r.next = 0;
+    retouch.tools.batch.sync();
+  });
+  assert((await page.textContent('#batch-share')) === 'Share 1', 'the big file is alone');
+  await page.click('#batch-share');
+  assert((await page.textContent('#batch-share')) === 'Share 2', 'passed over');
+  assert(/big\.png is over 50 MB/.test(await page.textContent('body')), 'named');
+  assert((await page.evaluate(() => window.__refused)) === 0, 'and not sent to Chrome');
   assert(page.errors.length === 0, page.errors.join('; '));
   await ctx.close();
 });
