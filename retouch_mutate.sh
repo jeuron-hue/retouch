@@ -196,8 +196,24 @@ putAlpha: box offset dropped ||| d[o + 3] = a[(y + j) * W + bx.x0 + x] * 255; ||
 putAlpha: strips stack at the top ||| ctx.putImageData(img, bx.x0, y); ||| ctx.putImageData(img, bx.x0, bx.y0);
 cutout: veil left off ||| ctx.drawImage(src, 0, 0, W, H); ctx.fillStyle = core.BG_VEIL; ||| ctx.drawImage(src, 0, 0, W, H); ctx.fillStyle = 'rgba(0,0,0,0)';
 cutout: mask not applied ||| fctx.globalCompositeOperation = 'source-in'; ||| fctx.globalCompositeOperation = 'source-over';
-cutout: backdrop skipped ||| core.drawBackdrop(ctx, src, W, H, o); ||| /* removed */
-cutout: blur backdrop is black ||| case 'blur': core.drawBlurCover(ctx, src, W, H, o.blur); break; ||| case 'blur': ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H); break;
+cutout: backdrop skipped ||| core.drawBackdrop(ctx, src, W, H, o.fill === 'blur' ? { ...o, hide: core.hideMap(a, W, H, o.hide) } : o); ||| /* removed */
+cutout: blur backdrop is black ||| case 'blur': core.drawBlurBehind(ctx, src, W, H, o.blur, o.hide); break; ||| case 'blur': ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H); break;
+cutout: subject left in the blur ||| core.drawBlurCover(ctx, clean || src, W, H, amount); ||| core.drawBlurCover(ctx, src, W, H, amount);
+cutout: first pick not joined in ||| hide: core.hideMap(a, W, H, o.hide) } ||| hide: core.hideMap(a, W, H) }
+cutout: hide map takes the last alpha ||| if (a[i] > m[row + col[x]]) m[row + col[x]] = a[i]; ||| m[row + col[x]] = a[i];
+cutout: hide map joins into the other map ||| more ? Float32Array.from(more.m) : ||| more ? more.m :
+cutout: hide map enlarges small photos ||| const k = Math.min(1, core.HIDE_LONG / Math.max(W, H)); ||| const k = core.HIDE_LONG / Math.max(W, H);
+cutout: subject counted from a trace ||| core.HIDE_FROM = 0.25; ||| core.HIDE_FROM = 0.1;
+cutout: subject counted from half ||| core.HIDE_FROM = 0.25; ||| core.HIDE_FROM = 0.5;
+cutout: no rim round the subject ||| if (m[y * w + x] <= core.HIDE_FROM) continue; ||| if (m[y * w + x] <= core.HIDE_FROM) continue; known[y * w + x] = 0; continue;
+cutout: rim far too wide ||| core.HIDE_GROW = 0.012; ||| core.HIDE_GROW = 0.06;
+cutout: see-through parts count as background ||| if (img.data[(y * w + x) * 4 + 3] < 250) known[y * w + x] = 0; ||| /* removed */
+cutout: fill goes over known cells ||| if (known[i]) continue; ||| /* removed */
+cutout: fill averages in unknown cells ||| if (!known[i]) continue; ||| /* removed */
+cutout: fill not smooth ||| const fx = u - x0, fy = v - y0; ||| const fx = 0, fy = 0;
+cutout: fill off centre ||| Math.max(0, x / 2 - 0.25)), v ||| Math.max(0, x / 2 + 1.5)), v
+cutout: fill stops after one level ||| core.fillUnknown(c2, n2, w2, h2); ||| /* removed */
+cutout: nothing known still says filled ||| if (!known.includes(1)) return false; ||| if (!known.includes(1)) return true;
 cutout: colour backdrop left out ||| case 'colour': ctx.fillStyle = o.colour; ctx.fillRect(0, 0, W, H); break; ||| case 'colour': break;
 skin: face size ignores the face ||| const share = faceShare >= core.SKIN_MIN_FACE ? faceShare : skinShare; ||| const share = skinShare;
 skin: face size floor off ||| return Math.max(Math.sqrt(share * W * H), 0.1 * Math.min(W, H)); ||| return Math.sqrt(share * W * H);

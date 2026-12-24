@@ -1910,8 +1910,8 @@ test('background core: feather, brush strokes and the backdrop fills', async () 
   samePx(f.col[0], [200, 100, 50, 255], 0, 'colour: kept part');
   samePx(f.col[1], [16, 224, 32, 255], 0, 'colour: cut part is the colour');
   samePx(f.blur[0], [200, 100, 50, 255], 0, 'blur: kept part');
-  assert(f.blur[1][3] === 255 && f.blur[1][2] > 150 && f.blur[1][0] < 120, 'blur: cut part is the blurred photo, mostly its blue side ' + f.blur[1]);
-  assert(f.blur[2][3] === 255 && f.blur[2][0] > 40, 'blur: next to the kept side, the backdrop carries its colour spread over: ' + f.blur[2]);
+  samePx(f.blur[1], [20, 40, 220, 255], 2, 'blur: cut part is the blurred background');
+  samePx(f.blur[2], [20, 40, 220, 255], 2, 'blur: none of the kept side leaks into the backdrop beside it');
   samePx(f.veil[0], [200, 100, 50, 255], 0, 'veil: kept part');
   samePx(f.veil[1], [106, 37, 130, 255], 3, 'veil: cut part tinted (darkroom red, 0.46)');
   samePx(f.half, [228, 178, 153, 255], 2, 'half alpha over white');
@@ -2145,6 +2145,109 @@ test('skin: haze is not skin, and the sheet says no skin was found', async () =>
   await ctx.close();
 });
 
+test('background core: the blur backdrop is made without the subject', async () => {
+  const { ctx, page } = await newApp();
+  const r = await page.evaluate(() => {
+    const core = retouch.core, out = {}, px = (c, x, y) => [...c.getContext('2d').getImageData(x, y, 1, 1).data];
+    // The map: the highest alpha in each cell; a 512 x 256 photo gives 256 x 128 cells of 2 x 2.
+    const a = new Float32Array(512 * 256); a[5 * 512 + 11] = 0.7; a[4 * 512 + 10] = 0.3; a[255 * 512 + 511] = 1;
+    const m = core.hideMap(a, 512, 256);
+    out.map = [m.w, m.h, +m.m[2 * 256 + 5].toFixed(3), m.m[127 * 256 + 255], m.m.filter((v) => v > 0).length];
+    const b = new Float32Array(512 * 256); b[0] = 0.5; b[5 * 512 + 11] = 0.1;
+    const j = core.hideMap(b, 512, 256, m);
+    out.join = [j.m[0], +j.m[2 * 256 + 5].toFixed(3), j.m[127 * 256 + 255], m.m[0]];
+    out.tall = (({ w, h }) => [w, h])(core.hideMap(new Float32Array(100 * 400), 100, 400));
+    out.tiny = (({ w, h }) => [w, h])(core.hideMap(new Float32Array(40 * 30), 40, 30));
+    // Filling: a ramp in x with a hole in it comes back close to the ramp, known cells untouched.
+    const W = 64, H = 48, ramp = new Float32Array(W * H * 4), known = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x, hole = x >= 26 && x < 38 && y >= 18 && y < 30;
+      known[i] = hole ? 0 : 1;
+      ramp.set(hole ? [999, 999, 999, 0] : [x * 4, y * 5, 60, 255], i * 4);
+    }
+    out.filled = core.fillUnknown(ramp, known, W, H);
+    let worst = 0, flat = 0, kept = 0, step = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4, e = Math.max(Math.abs(ramp[i] - x * 4), Math.abs(ramp[i + 1] - y * 5));
+      if (known[y * W + x]) kept = Math.max(kept, e);
+      else {
+        worst = Math.max(worst, e); flat = Math.max(flat, Math.abs(ramp[i + 2] - 60), Math.abs(ramp[i + 3] - 255));
+        if (x > 26) step = Math.max(step, Math.abs(ramp[i] - ramp[i - 4]));
+      }
+    }
+    Object.assign(out, { worst, flat, kept, step });
+    const none = new Float32Array(16).fill(7);
+    out.none = [core.fillUnknown(none, new Uint8Array(4), 2, 2), none.every((v) => v === 7)];
+    // A red block on green, with a soft rim: the clean copy is green all over. Grown by 3 cells of 256.
+    const src = core.makeCanvas(512, 512), s = src.getContext('2d');
+    s.fillStyle = 'rgb(0,160,0)'; s.fillRect(0, 0, 512, 512); s.fillStyle = 'rgb(220,0,0)'; s.fillRect(196, 196, 120, 120);
+    const al = (x0, x1, v = 1) => { const q = new Float32Array(512 * 512); for (let y = x0; y < x1; y++) q.fill(v, y * 512 + x0, y * 512 + x1); return q; };
+    const reds = (c) => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) n = Math.max(n, d[i]); return n; };
+    const seen = (q) => reds(core.withoutSubject(src, core.hideMap(q, 512, 512)));
+    out.clean = [seen(al(196, 316)), seen(al(200, 312)), seen(al(210, 302)), seen(al(196, 316, 0.3)), seen(al(196, 316, 0.2))];
+    const all = new Float32Array(512 * 512).fill(1);
+    out.everywhere = core.withoutSubject(src, core.hideMap(all, 512, 512));
+    // Nothing left to fill from: the plain blur of the photo, still opaque.
+    const full = core.makeCanvas(512, 512); core.drawBlurBehind(full.getContext('2d'), src, 512, 512, 0.5, core.hideMap(all, 512, 512));
+    out.full = px(full, 256, 256);
+    // Part of the subject painted away: the hole shows the background, not the subject, when the first pick is passed along.
+    const q = al(196, 316), cut = Float32Array.from(q);
+    for (let y = 230; y < 280; y++) cut.fill(0, y * 512 + 200, y * 512 + 312);
+    const hole = (hide) => px(core.renderCutout(src, cut, 512, 512, { fill: 'blur', blur: 0, hide }), 256, 255);
+    out.hole = [hole(core.hideMap(q, 512, 512)), hole(null)];
+    // See-through parts of the photo are filled too.
+    s.clearRect(0, 0, 100, 512);
+    out.clear = px(core.withoutSubject(src, core.hideMap(q, 512, 512)), 10, 128);
+    return out;
+  });
+  assert(r.map.join() === '256,128,0.7,1,2', 'map ' + r.map);
+  assert(r.join.join() === '0.5,0.7,1,0', 'joined maps ' + r.join);
+  assert(r.tall.join() === '64,256' && r.tiny.join() === '40,30', 'map sizes ' + r.tall + ' / ' + r.tiny);
+  assert(r.filled === true && r.kept === 0, 'known cells must not change: ' + r.kept);
+  assert(r.worst < 16 && r.flat < 0.01 && r.step < 12, 'filled ramp: off by ' + r.worst + ', flat channels ' + r.flat + ', step ' + r.step);
+  assert(r.none[0] === false && r.none[1], 'nothing known: false, unchanged');
+  assert(r.clean[0] <= 1 && r.clean[1] <= 1, 'no red left when the mask fits or is a little small: ' + r.clean);
+  assert(r.clean[2] > 100, 'the rim is no wider than about 3 cells: ' + r.clean);
+  assert(r.clean[3] <= 1 && r.clean[4] > 200, 'subject counts from a quarter kept: ' + r.clean);
+  assert(r.everywhere === null, 'no background left: null');
+  assert(r.full[3] === 255 && r.full[0] > 100, 'no background left: the plain blur ' + r.full);
+  samePx(r.hole[0], [0, 160, 0, 255], 2, 'painted-away part shows the background');
+  assert(r.hole[1][0] > 60, 'without the first pick the painted-away part counts as background: ' + r.hole[1]);
+  samePx(r.clear, [0, 160, 0, 255], 2, 'see-through part filled');
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+}, { core: true });
+
+test('background: the blur backdrop follows the brush, and the preview matches what is applied', async () => {
+  const { ctx, page } = await newApp({ init: BG_INIT });
+  await load(page, personPng());
+  await page.evaluate(() => window.__fakeSeg([210, 160, 130]));
+  await bgReady(page);
+  await page.click('[data-bgfill="blur"]');
+  const at = [[90, 150], [210, 150], [150, 30], [150, 120], [20, 20]];
+  const preview = () => page.evaluate((at) => at.map(([x, y]) => window.__px(retouch.app.preview.src, x, y)), at);
+  for (const p of (await preview()).filter((_, i) => i !== 3)) samePx(p, SKY.concat(255), 3, 'preview backdrop is sky only');
+  // Paint away the middle of the person: the hole is sky, not a smear of the person.
+  await page.click('[data-bgmode="erase"]');
+  await brush(page, [[130, 120], [170, 120]]);
+  await page.click('[data-bgmode="view"]');
+  const shown = await preview();
+  samePx(shown[3], SKY.concat(255), 3, 'preview: painted-away part shows the background');
+  await applyTool(page, 'bg');
+  for (let i = 0; i < at.length; i++) samePx(await px(page, ...at[i]), shown[i], 3, 'applied as previewed at ' + at[i]);
+  // Painted keep over sky, then the backdrop beside it: that patch is left out of the blur, sky still fills in.
+  await page.click('#btn-undo');
+  await bgReady(page);
+  await page.evaluate(() => { const b = retouch.tools.bg; window.__hides = []; const f = retouch.core.drawBackdrop; retouch.core.drawBackdrop = (c, s, W, H, o) => { if (o.hide) window.__hides.push(o.hide.m.filter((v) => v > 0.5).length); return f(c, s, W, H, o); }; b.refreshBackdrop(); });
+  await page.click('[data-bgmode="keep"]');
+  await brush(page, [[30, 60], [60, 60]]);
+  await page.click('[data-bgmode="view"]');
+  const hides = await page.evaluate(() => window.__hides);
+  assert(hides.length >= 2 && hides[hides.length - 1] > hides[0], 'the kept patch joins what the blur leaves out: ' + hides);
+  assert(page.errors.length === 0, page.errors.join('; '));
+  await ctx.close();
+});
+
 test('background: the sheet cuts the person out onto transparent, colour and blur', async () => {
   const { ctx, page } = await newApp({ init: [TEXT_INIT, BG_INIT] });
   await load(page, personPng());
@@ -2190,7 +2293,7 @@ test('background: the sheet cuts the person out onto transparent, colour and blu
   await applyTool(page, 'bg');
   const sky = await px(page, 20, 20), nearPerson = await px(page, 90, 150);
   assert(sky[3] === 255 && nearPerson[3] === 255, 'blur backdrop is opaque');
-  assert(nearPerson[0] > SKY[0] + 15, 'the blurred photo shows the person spread into the sky beside them: ' + nearPerson);
+  samePx(nearPerson, SKY.concat(255), 3, 'no glow of the person in the sky beside them');
   samePx(await px(page, 150, 120), SKIN.concat(255), 1, 'person sharp on the blur');
   assert(page.errors.length === 0, page.errors.join('; '));
   await ctx.close();
