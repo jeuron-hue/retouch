@@ -2,7 +2,7 @@
 <!--
 retouch: personal photo editor, installed as a PWA. Everything runs on the phone.
 
-APP_VERSION 0.15.2 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
+APP_VERSION 0.15.3 (sw.js CACHE_VERSION must match; retouch_checks.cjs enforces it)
 
 Build notes: vendored files and their pinned versions. Never upgrade one silently;
 change the version here in the same commit as the file.
@@ -1149,7 +1149,7 @@ fieldset:disabled{opacity:.4}
    a. Constants
    ============================================================ */
 
-const APP_VERSION = '0.15.2';
+const APP_VERSION = '0.15.3';
 
 // Working-size ceiling. A Pixel 9 Pro XL default photo is 4080 x 3072 (12.5 MP);
 // anything up to that is edited at full resolution. Bigger images (50 MP mode,
@@ -2438,6 +2438,24 @@ core.batchNames = (names, ext) => {
     used.add(name.toLowerCase());
     return name;
   });
+};
+
+// What Chrome takes in one share: at most 10 files and 50 MB together. It refuses more only
+// after the tap (canShare does not check), so the groups are worked out beforehand.
+core.SHARE_MAX_FILES = 10;
+core.SHARE_MAX_BYTES = 50 * 1024 * 1024;
+
+// Split files, given their sizes in order, into shares Chrome will take: [from, to) pairs.
+// A file over the limit by itself gets a group of its own.
+core.shareGroups = (sizes) => {
+  const out = [];
+  let from = 0, bytes = 0;
+  sizes.forEach((n, i) => {
+    if (i > from && (i - from >= core.SHARE_MAX_FILES || bytes + n > core.SHARE_MAX_BYTES)) { out.push([from, i]); from = i; bytes = 0; }
+    bytes += n;
+  });
+  if (sizes.length) out.push([from, sizes.length]);
+  return out;
 };
 
 core.meta = {};
@@ -5761,7 +5779,6 @@ $('#btn-export').addEventListener('click', () => openTool(app.video ? 'vexport' 
 // own full size, and every result is kept in memory until it is shared or downloaded.
 // Spot, Text and the brushes are left out: where they go differs from photo to photo.
 // The stage shows one photo at a time with the settings on it, at screen size.
-const BATCH_SHARE_GROUP = 10;     // when the phone will not take every file in one share
 
 // The settings for one photo, in pixels: crop or pad, scale, skin, adjust, in that order.
 // The skin model is found once per photo shape and kept in cache (the preview's), so
@@ -5991,10 +6008,10 @@ tools.batch = {
     $('#batch-download').disabled = !r || !r.files.length;
     $('#batch-share').disabled = !r || !r.files.length;
     $('#batch-share').hidden = !navigator.share;
-    if (r && r.groups) {
-      const from = r.shared + 1, to = Math.min(r.files.length, r.shared + BATCH_SHARE_GROUP);
-      $('#batch-share').textContent = from > r.files.length ? 'All shared' : 'Share ' + from + (to > from ? ' to ' + to : '');
-      if (from > r.files.length) $('#batch-share').disabled = true;
+    if (r && r.groups.length > 1) {
+      const g = r.groups[r.next];
+      $('#batch-share').textContent = g ? 'Share ' + (g[0] + 1) + (g[1] > g[0] + 1 ? ' to ' + g[1] : '') : 'All shared';
+      if (!g) $('#batch-share').disabled = true;
     } else $('#batch-share').textContent = 'Share all';
     $('#batch-note').textContent = b.note || (r ? '' : 'Tap ✓ to run these settings on all ' + n + ' photos.');
     this.status();
@@ -6047,15 +6064,17 @@ tools.batch = {
       wake.off();
     }
     if (app.batch !== b) return;
-    b.results = { files, shared: 0, groups: false };
+    const groups = core.shareGroups(files.map((f) => f.size));
+    b.results = { files, groups, next: 0 };
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     const bits = [];
     if (scaled) bits.push(scaled + ' scaled to the ' + (MAX_WORKING_PIXELS / 1e6).toFixed(1) + ' MP working limit first');
     if (noSkin.length) bits.push(noSkin.length + ' with no skin found, left unsmoothed');
     if (asPng.length) bits.push(asPng.length + ' with transparent areas saved as PNG');
     if (failed.length) bits.push(failed.length + ' could not be done: ' + failed.join('; '));
+    if (groups.length > 1) bits.push('Chrome shares at most 10 files or 50 MB at a time, so sharing takes ' + groups.length + ' taps');
     b.note = (bits.length ? bits.join('. ') + '. ' : '') + 'Metadata stripped from every file.';
-    notify('Batch done: ' + files.length + ' of ' + b.files.length + ' photos in ' + secs + ' s, ' + fmtBytes(files.reduce((a, x) => a + x.size, 0)) + '. Share all or Download all to keep them.',
+    notify('Batch done: ' + files.length + ' of ' + b.files.length + ' photos in ' + secs + ' s, ' + fmtBytes(files.reduce((a, x) => a + x.size, 0)) + '. Share or download them to keep them.',
       failed.length ? 'watch' : 'pass', { id: 'batch', timeout: 10000 });
     this.sync();
   },
@@ -6070,12 +6089,17 @@ tools.batch = {
     }, i * 300));
     notify('Saving ' + r.files.length + (r.files.length > 1 ? ' files' : ' file') + ' to Downloads. Metadata stripped: no EXIF, XMP, IPTC, GPS or text chunks.', 'pass', { id: 'batch', timeout: 8000 });
   },
-  // All files in one share where the phone takes them; otherwise groups of ten, one tap each.
+  // One share where Chrome's limits allow it; otherwise the groups in turn, one tap each.
   async share() {
     const r = app.batch && app.batch.results; if (!r || !r.files.length) return;
-    if (!r.groups && !(navigator.canShare && navigator.canShare({ files: r.files }))) r.groups = true;
-    const part = r.groups ? r.files.slice(r.shared, r.shared + BATCH_SHARE_GROUP) : r.files;
-    if (!part.length) return;
+    const g = r.groups[r.next]; if (!g) return;
+    const many = r.groups.length > 1, part = r.files.slice(g[0], g[1]);
+    if (part[0].size > core.SHARE_MAX_BYTES) {
+      if (many) r.next++;
+      notify(part[0].name + ' is over 50 MB, more than Chrome shares. Download all saves it.', 'watch', { id: 'batch', sticky: true });
+      this.sync();
+      return;
+    }
     if (!navigator.canShare || !navigator.canShare({ files: part })) {
       notify('This browser cannot share these files. Use Download all instead.', 'watch', { id: 'batch' });
       this.sync();
@@ -6083,14 +6107,11 @@ tools.batch = {
     }
     try {
       await navigator.share({ files: part });
-      if (r.groups) r.shared += part.length;
+      if (many) r.next++;
       notify('Shared ' + part.length + (part.length > 1 ? ' files' : ' file') + '. Metadata stripped: no EXIF, XMP, IPTC, GPS or text chunks.', 'pass', { id: 'batch', timeout: 8000 });
     } catch (err) {
       if (err && err.name === 'AbortError') return;
-      if (!r.groups && r.files.length > BATCH_SHARE_GROUP) {
-        r.groups = true;
-        notify('The phone would not take ' + r.files.length + ' files in one share. Share them ' + BATCH_SHARE_GROUP + ' at a time.', 'watch', { id: 'batch', sticky: true });
-      } else notify('Sharing failed: ' + shortError(err), 'fail', { id: 'batch' });
+      notify('Sharing failed: ' + shortError(err), 'fail', { id: 'batch' });
     }
     this.sync();
   },

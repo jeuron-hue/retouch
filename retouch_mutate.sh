@@ -395,6 +395,11 @@ batch: working limit ignored ||| const kMax = core.padScale(F.W, F.H, maxPixels)
 batch: scaled canvas puts the photo at the top ||| core.padOffset(W, H, sw, sh, 0.5, 0.5) ||| core.padOffset(W, H, sw, sh, 0.5, 0)
 batch: full-size canvas puts the photo at the side ||| core.padOffset(F.W, F.H, cw, ch, 0.5, 0.5) ||| core.padOffset(F.W, F.H, cw, ch, 0, 0.5)
 batch: names may clash ||| while (used.has(name.toLowerCase())) ||| while (false)
+share groups: eleven files in one ||| i - from >= core.SHARE_MAX_FILES ||| i - from > core.SHARE_MAX_FILES
+share groups: size ignored ||| bytes + n > core.SHARE_MAX_BYTES ||| false
+share groups: exactly 50 MB split ||| bytes + n > core.SHARE_MAX_BYTES ||| bytes + n >= core.SHARE_MAX_BYTES
+share groups: size not reset ||| out.push([from, i]); from = i; bytes = 0; ||| out.push([from, i]); from = i;
+share groups: an empty first group ||| if (i > from && (i - from ||| if ((i - from
 report: small window line misworded ||| if (env.small) lines.push('Small window: ' + env.small); ||| if (env.small) lines.push('Small window ' + env.small);
 EOF
 )
