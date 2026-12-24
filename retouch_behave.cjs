@@ -5520,7 +5520,7 @@ test('batch core: share groups keep to 10 files and 50 MB', async () => {
   const r = await page.evaluate(() => {
     const G = retouch.core.shareGroups, MB = 1024 * 1024, n = (k, s) => Array(k).fill(s);
     return { none: G([]), ten: G(n(10, MB)), eleven: G(n(11, MB)), many: G(n(25, MB)), exact: G(n(5, 10 * MB)), over: G([...n(5, 10 * MB), 1]),
-      heavy: G(n(10, 12 * MB)), big: G([MB, 60 * MB, MB, MB]) };
+      heavy: G(n(10, 12 * MB)), big: G([MB, 60 * MB, MB, MB]), bigFirst: G([60 * MB, MB]) };
   });
   const eq = (a, b, m) => assert(JSON.stringify(a) === JSON.stringify(b), m + ': ' + JSON.stringify(a));
   eq(r.none, [], 'nothing');
@@ -5531,6 +5531,7 @@ test('batch core: share groups keep to 10 files and 50 MB', async () => {
   eq(r.over, [[0, 5], [5, 6]], 'a byte over 50 MB');
   eq(r.heavy, [[0, 4], [4, 8], [8, 10]], 'ten large photos');
   eq(r.big, [[0, 1], [1, 2], [2, 4]], 'a file over the limit is alone');
+  eq(r.bigFirst, [[0, 1], [1, 2]], 'also when it comes first, with no empty group');
   await ctx.close();
 }, { core: true });
 
