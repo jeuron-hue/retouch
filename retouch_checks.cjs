@@ -72,8 +72,11 @@ const ALLOWED_TOP = new Set([
   'retouch.html', 'index.html', 'manifest.webmanifest', 'sw.js', 'icons', 'vendor',
   'README.md', 'CLAUDE.md', 'CHANGELOG.md', '.gitignore', '.gitattributes', '.git', 'package.json', 'package-lock.json',
   'retouch_checks.cjs', 'retouch_behave.cjs', 'retouch_mutate.sh',
+  '.github', // GitHub's own folder; only the files in ALLOWED_GITHUB
   'reference', 'node_modules', // both gitignored
 ]);
+// The workflow that tags releases after a merge. It runs on GitHub, never in the app.
+const ALLOWED_GITHUB = ['.github/workflows/tag-releases.yml'];
 
 // MediaPipe, vendored. Its scripts are the only .js files allowed besides sw.js.
 const MEDIAPIPE_DIR = 'vendor/mediapipe/';
@@ -355,6 +358,8 @@ function runChecks() {
   check('only allowed files at top level (app logic stays in retouch.html)', () => {
     const extra = fs.readdirSync(ROOT).filter((f) => !ALLOWED_TOP.has(f));
     assert(!extra.length, 'unexpected: ' + extra.join(', '));
+    const gh = walk('').filter((f) => f.startsWith('.github/') && !ALLOWED_GITHUB.includes(f));
+    assert(!gh.length, 'unexpected in .github: ' + gh.join(', '));
     const js = walk('').filter((f) => /\.(m?js|cjs)$/.test(f) && !['sw.js', 'retouch_checks.cjs', 'retouch_behave.cjs', ...MEDIAPIPE_SCRIPTS, ...MEDIABUNNY_SCRIPTS].includes(f));
     assert(!js.length, 'extra script files: ' + js.join(', '));
   });

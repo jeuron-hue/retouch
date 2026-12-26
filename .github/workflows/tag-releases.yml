@@ -1,0 +1,33 @@
+name: tag-releases
+# Tags every release in CHANGELOG.md that has no tag yet, on the commit that carries it.
+# Only adds tags: it never moves or deletes one.
+on:
+  push:
+    branches: [main]
+    paths: ['CHANGELOG.md', '.github/workflows/tag-releases.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tag missing releases
+        env:
+          MAIN_HTML: retouch.html
+        run: |
+          for pass in --first-parent --topo-order; do
+            for h in $(git log --reverse $pass --format=%H HEAD -- "$MAIN_HTML"); do
+              v=$(git show "$h:$MAIN_HTML" | grep -o -m1 -E "APP_VERSION *= *'[0-9.]+'" | grep -o -E "[0-9]+\.[0-9]+\.[0-9]+" || true)
+              [ -n "$v" ] || continue
+              grep -q "^## v$v, " CHANGELOG.md || continue
+              git rev-parse -q --verify "refs/tags/v$v" >/dev/null && continue
+              git tag "v$v" "$h"; git push origin "refs/tags/v$v"; echo "v$v $h"
+            done
+          done
+          for v in $(grep -o -E '^## v[0-9]+\.[0-9]+\.[0-9]+' CHANGELOG.md | cut -c4-); do
+            git rev-parse -q --verify "refs/tags/$v" >/dev/null || { echo "no tag for $v"; exit 1; }
+          done
